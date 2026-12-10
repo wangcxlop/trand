@@ -2,7 +2,7 @@
 
 Trand 是一个面向 Android、macOS 和 Windows 的轻量文件传输项目。目标是同网优先直连，跨网时在可用条件下走加密中继。发送与接收由设备完成，中继转发密文。
 
-当前版本是可编译的 Rust 骨架，CLI 提供帮助和版本信息。文件收发是下一个开发里程碑。
+当前 CLI 支持同一局域网内的单文件收发。发送生成五分钟内有效的一次性票据。接收端通过加密 QUIC 直连，校验 BLAKE3 后保存到指定的新文件。
 
 ## 开发环境
 
@@ -15,15 +15,26 @@ Trand 是一个面向 Android、macOS 和 Windows 的轻量文件传输项目。
 工作区通过 `rust-toolchain.toml` 选择 Rust stable、rustfmt 和 Clippy。
 
 ```sh
-cargo build --workspace --locked
+cargo build --release --workspace --locked
 cargo run --locked -p trand-cli -- --help
 cargo run --locked -p trand-cli -- --version
 ```
 
+## 局域网收发
+
+构建后从 `target/release` 运行 `trand`，Windows 上的文件名是 `trand.exe`。下面的地址是示例，请换成各端的局域网地址。在发送端运行 `send`，把输出中 `ticket=` 后面的值交给预定收件人，并将其作为 `receive` 的第一个参数。
+
+```sh
+trand send ./example.zip --bind 192.168.1.20
+trand receive "$TICKET" --out ./received.zip --bind 192.168.1.21
+```
+
+两个命令分别在各自设备上运行。多网卡或启用 VPN 时，可用 `--bind` 指定本机实际连接对方的接口地址。收件目录须已存在。
+
 ## 开发顺序
 
-1. 在 Windows 和 Mac mini 上用 Sendme 测基线。用 Tokio、iroh/QUIC 和 BLAKE3 实现局域网 CLI 原型。连接票据携带设备公钥和 IP 端点，设备发现关闭时也可以手动连接。
-2. 收发逻辑进入 `crates/trand-core`。验证流式传输，再加入 Android 客户端、系统文件选择和分享。界面优先试验 Slint，Android 平台接口使用 Kotlin。
+1. 在 Windows 和 Mac mini 上用 Sendme 建立基线，再测试 Trand。Tokio、iroh/QUIC 和 BLAKE3 的收发逻辑位于 `crates/trand-core`。
+2. 桌面联测通过后加入 Android 客户端、系统文件选择和分享。界面优先试验 Slint，Android 平台接口使用 Kotlin。
 3. 加入自动发现、断点续传和跨网络中继。用断网、Clash TUN 和不同网络的实测结果评估可达性和延迟。
 
 验证步骤和记录字段见 [传输验证](docs/transfer-validation.md)。

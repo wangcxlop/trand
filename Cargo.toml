@@ -1,3 +1,7 @@
 [workspace]
-members = ["crates/trand-cli"]
+members = ["crates/trand-cli", "crates/trand-core"]
 resolver = "3"
+
+[workspace.dependencies]
+anyhow = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
