@@ -22,6 +22,32 @@ fn help_version_and_usage_errors() {
 }
 
 #[test]
+fn receiver_ticket_arguments_are_exclusive_and_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    let secret = "trand2-invalid-secret";
+    for args in [
+        &["receive", "--out"][..],
+        &["receive", secret, "--listen", "--out"],
+    ] {
+        let output = trand().args(args).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
+    }
+    assert!(!path.exists());
+    fs::write(&path, b"unchanged").unwrap();
+    let output = trand()
+        .arg("send")
+        .arg(&path)
+        .args(["--to", secret])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
 fn invalid_inputs_never_create_output_or_echo_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("output");

@@ -2,7 +2,7 @@
 
 Trand 是一个面向 Android、macOS 和 Windows 的轻量文件传输项目。目标是同网优先直连，跨网时在可用条件下走加密中继。发送与接收由设备完成，中继转发密文。
 
-当前 CLI 支持同一局域网内的单文件收发。发送生成五分钟内有效的一次性票据。接收端通过加密 QUIC 直连，校验 BLAKE3 后保存到指定的新文件。
+当前 CLI 支持同一局域网内的单文件收发。任一端都可以生成五分钟内有效的一次性票据，另一端主动发起加密 QUIC 连接。接收端校验 BLAKE3 后保存到指定的新文件。
 
 ## 开发环境
 
@@ -22,7 +22,26 @@ cargo run --locked -p trand-cli -- --version
 
 ## 局域网收发
 
-构建后从 `target/release` 运行 `trand`，Windows 上的文件名是 `trand.exe`。下面的地址是示例，请换成各端的局域网地址。在发送端运行 `send`，把输出中 `ticket=` 后面的值交给预定收件人，并将其作为 `receive` 的第一个参数。
+### Windows 发往 Mac（推荐）
+
+在 Mac 仓库根目录运行下列命令，保持终端打开。收件目录须已存在，目标文件须为新文件。
+
+```sh
+./target/release/trand receive --listen --out ./received.zip
+```
+
+将输出中 `ticket=` 后面以 `trand2-` 开头的完整值私下交给发送方。持票者可向指定路径发送一个文件。在 Windows 仓库根目录运行以下 PowerShell 命令，按提示粘贴票据。
+
+```powershell
+$ticket = Read-Host '粘贴接收票据'
+.\target\release\trand.exe send .\example.zip --to $ticket
+```
+
+Windows 主动连接 Mac，无需为 Windows 开放入站端口。此模式要求两端均支持接收票据。程序不会修改防火墙。若连接超时，请确认接收端允许局域网 UDP 入站。双方均无法接受入站连接时，当前版本无法直连。
+
+### 发送方出票（兼容原版，适合 Mac 发往 Windows）
+
+在发送端运行 `send`，将 `ticket=` 后以 `trand1-` 开头的值私下交给接收方，作为 `receive` 的第一个参数。以下命令假设可直接运行 `trand`，请替换示例 IP。
 
 ```sh
 trand send ./example.zip --bind 192.168.1.20

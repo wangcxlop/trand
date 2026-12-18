@@ -11,6 +11,7 @@ param(
     [ipaddress]$BindAddress,
     [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedBlake3,
     [switch]$TicketFromStdin,
+    [switch]$ReceiverTicket,
     [ValidateSet('small', 'large', 'both')][string]$Size = 'both'
 )
 $ErrorActionPreference = 'Stop'
@@ -18,7 +19,11 @@ if ($Role -ne 'loopback' -and (!$File -or !$BindAddress)) {
     throw 'Peer trials require -File and -BindAddress.'
 }
 if ($Role -eq 'receive' -and !$ExpectedBlake3) { throw 'Provide the source hash with -ExpectedBlake3.' }
-if ($Role -ne 'receive' -and $TicketFromStdin) { throw '-TicketFromStdin is for receiving.' }
+if ($ReceiverTicket -and ($Tool -ne 'trand' -or $Role -eq 'loopback')) {
+    throw '-ReceiverTicket requires a Trand peer trial.'
+}
+$listener = if ($ReceiverTicket) { 'receive' } else { 'send' }
+if ($TicketFromStdin -and $Role -in 'loopback',$listener) { throw 'Only the connecting peer reads a ticket.' }
 if ($Role -ne 'loopback' -and $Interrupt) { throw '-Interrupt is a loopback-only test.' }
 if ($Role -eq 'loopback' -and ($File -or $BindAddress -or $ExpectedBlake3)) {
     throw 'Use -Role send or receive for a peer trial.'
@@ -74,12 +79,12 @@ function Start-TransferProcess($Directory, $Arguments) {
     foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
     return [Diagnostics.Process]::Start($info)
 }
-function Read-SenderTicket($Process) {
+function Read-ListenerTicket($Process) {
     $ready = [Diagnostics.Stopwatch]::StartNew()
     do {
         $line = $Process.StandardOutput.ReadLineAsync()
         if (!$line.Wait(30000) -or $null -eq $line.Result -or $ready.Elapsed.TotalSeconds -gt 60) {
-            throw 'Sender did not issue a ticket. Check bind address and permissions.'
+            throw 'Listener did not issue a ticket. Check bind address and permissions.'
         }
     } until ($line.Result -match '(?:sendme receive (blob[a-zA-Z0-9]+)|^ticket=(\S+)$)')
     return ($Matches[1] ?? $Matches[2])
@@ -114,7 +119,7 @@ function Invoke-PeerTrial {
     $process = $ticket = $peak = $null
     $stage = 'setup'
     $result = [ordered]@{
-        scope='peer'; role=$Role; tool=$version; network=$Network; tun=$Tun; b3sum=$hashVersion
+        scope='peer'; role=$Role; listener=$listener; tool=$version; network=$Network; tun=$Tun; b3sum=$hashVersion
         status='failed'; stage=$stage; path='unknown'; bytes=$null; blake3=$null
         process_ms=$null; e2e_mib_s=$null; peak_working_set_bytes=$null
     }
@@ -138,20 +143,26 @@ function Invoke-PeerTrial {
             if ($Tool -eq 'sendme' -and @(Get-ChildItem -LiteralPath $work -Force).Count) {
                 throw 'Sendme needs a fresh receive directory and the same filename as the source.'
             }
-            $ticket = if ($TicketFromStdin) { [Console]::ReadLine() } else {
-                Read-Host -MaskInput 'Paste the receiving ticket value'
-            }
-            if ($ticket -notmatch '^(trand1-[A-Za-z0-9_-]+|blob[A-Za-z0-9]+)$') { throw 'Invalid ticket format.' }
-            $processArgs = @('receive', $ticket) + $common
+            $processArgs = @('receive') + $common
             $processArgs += if ($Tool -eq 'sendme') { @('-v') } else { @('--out', $path) }
+            if ($ReceiverTicket) { $processArgs += '--listen' }
         }
-        $stage = if ($Role -eq 'send') { 'ticket' } else { 'connect or receive' }
+        if ($Role -ne $listener) {
+            $ticket = if ($TicketFromStdin) { [Console]::ReadLine() } else {
+                Read-Host -MaskInput 'Paste the ticket value'
+            }
+            $pattern = if ($ReceiverTicket) { '^trand2-[A-Za-z0-9_-]+$' }
+                elseif ($Tool -eq 'trand') { '^trand1-[A-Za-z0-9_-]+$' } else { '^blob[A-Za-z0-9]+$' }
+            if (!$ticket -or $ticket -cnotmatch $pattern) { throw 'Invalid ticket format.' }
+            if ($ReceiverTicket) { $processArgs += @('--to', $ticket) } else { $processArgs += $ticket }
+        }
+        $stage = if ($Role -eq $listener) { 'ticket' } else { 'connect or transfer' }
         $process = Start-TransferProcess $work $processArgs
         $err = $process.StandardError.ReadToEndAsync()
-        if ($Role -eq 'send') {
-            $ticket = Read-SenderTicket $process
+        if ($Role -eq $listener) {
+            $ticket = Read-ListenerTicket $process
             Write-Host "ticket=$ticket"
-            $stage = 'send or confirm'
+            $stage = 'transfer or confirm'
         }
         $out = $process.StandardOutput.ReadToEndAsync()
         if ($Role -eq 'send' -and $Tool -eq 'sendme') {
@@ -234,7 +245,7 @@ function Invoke-Trial([int]$Size, [int]$Round) {
     try {
         $sender = Start-TransferProcess $tx $sendArgs
         $senderError = $sender.StandardError.ReadToEndAsync()
-        $ticket = Read-SenderTicket $sender
+        $ticket = Read-ListenerTicket $sender
         $senderOutput = $sender.StandardOutput.ReadToEndAsync()
         $recvArgs = if ($Tool -eq 'sendme') { @('receive',$ticket,'-v') + $common }
                     else { @('receive',$ticket,'--out',$destination,'--bind','127.0.0.1') }

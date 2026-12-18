@@ -134,6 +134,35 @@ cargo test --locked --release -p trand-core windows_ -- --ignored --nocapture --
 
 另在观察到临时文件增长后中止发送进程。Windows → Mac 在 22.5 MiB 时触发，Mac → Windows 在 17.5 MiB 时触发。两端接收进程均报读取超时，退出码为 1，收件目录为空。已核对临时防火墙规则全部移除。默认入站策略仍可能阻止 Windows 发送文件。
 
+## Windows 默认防火墙下主动发送（2026-12-18）
+
+Mac 先运行接收脚本，Windows 再运行发送脚本，按提示粘贴 Mac 输出中 `ticket=` 后的 `trand2-` 票据。以下使用示例 IP，实际测试请替换成本机地址。每轮收件使用新路径。将文件名换成 `random-1073741824.bin` 可测大文件。
+
+```bash
+mkdir -p target/bench/push-trial
+RECEIVER_TICKET=1 NETWORK=online bash scripts/bench-macos.sh trand receive ./target/bench/push-trial/random-4096.bin 192.168.1.21
+```
+
+```powershell
+.\scripts\bench-windows.ps1 -Tool trand -Role send -ReceiverTicket -BindAddress 192.168.1.20 -File .\target\bench\input\random-4096.bin -Network online
+```
+
+两端使用同一份 release 源码构建 Trand 0.1.0，独立校验使用 b3sum 1.8.9。保留现有局域网和隧道配置。Windows WLAN 属于公用网络，防火墙开启。新模式中 Mac 接收进程先启动，端到端吞吐以 Mac 接收进程总时间计算，包含票据交接。正式轮次通过 SSH 自动交接票据，数据使用 QUIC 直连。手动粘贴时，等待用户操作会拉长接收总时间。
+
+4 KiB 指定 WLAN 地址连续 10 次全部直连，大小和 BLAKE3 均匹配。Mac 接收进程中位数 110 ms，最慢 130 ms。Windows 绑定中位数 37.47 ms，最慢 44.59 ms。另在省略两端 `--bind` 及通过两端基准脚本交接票据时各通过一次。自动化工具有一轮 Windows 进程起止时间差异常，不使用该字段统计。绑定及握手按 CLI 内部计时，收件总时间按 Mac 的 `time -l` 计量。
+
+| Windows → Mac | Mac 收件时间（秒） | 吞吐（MiB/s） | Windows 绑定（ms） | 握手（ms） | Windows 峰值工作集（MiB） | Mac 最大驻留内存（MiB） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 GiB 第 1 轮 | 64.28 | 15.93 | 43.72 | 10.37 | 21.42 | 14.08 |
+| 1 GiB 第 2 轮 | 64.52 | 15.87 | 54.39 | 14.59 | 21.40 | 14.08 |
+| 1 GiB 第 3 轮 | 76.96 | 13.31 | 99.08 | 12.69 | 21.29 | 14.31 |
+
+三轮均直连且大小和 BLAKE3 匹配。吞吐中位数比临时放行 Windows 入站的上一版（16.37 MiB/s）低约 3.1%。另在 Mac 临时文件达到 24.25 MiB 时终止 Windows 发送进程，Mac 报读取超时，退出码 1，收件目录为空。测试前后均未发现针对 trand.exe 的活动应用规则，全程未修改防火墙。
+
+兼容性验证中，上版和新版 Mac 使用发送票据向新版 Windows 各发送一次 4 KiB 文件，均直连且通过独立校验。新版 Mac → Windows 的 1 GiB 也全部直连并通过校验，三轮分别用时 178.17、60.11 和 60.27 秒。第一轮与中断测试部分重叠，未确定变慢的原因，仍纳入统计。吞吐中位数为 16.99 MiB/s，Windows 峰值工作集中位数为 19.13 MiB，Mac 最大驻留内存中位数为 17.67 MiB。Windows 绑定中位数 46.59 ms，最慢 171.80 ms。
+
+Windows 回环复用已消费的接收票据时握手超时，发送进程退出码 1，原收件哈希未变。自动化测试通过 Tokio 的 `test-util` 特性推进虚拟时间，验证接收方在五分钟后停止等待，正式构建不启用该测试特性。
+
 ## Android 与跨网络
 
 - Android 接入后，在真机上测试 Android ↔ Windows 和 Android ↔ macOS。每对设备双向传输两种大小的文件，覆盖系统文件选择和收件保存，核对哈希。

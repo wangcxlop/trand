@@ -7,8 +7,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::endpoint::local;
 
-const PREFIX: &str = "trand1-";
 const MAX_ADDRESSES: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Protocol {
+    Pull,
+    Push,
+}
+
+impl Protocol {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Pull => "trand1-",
+            Self::Push => "trand2-",
+        }
+    }
+
+    pub(crate) fn alpn(self) -> &'static [u8] {
+        match self {
+            Self::Pull => b"trand/file/1",
+            Self::Push => b"trand/push/1",
+        }
+    }
+}
 
 // Never derive Debug or include the incoming ticket in diagnostics. It grants file access.
 #[derive(Serialize, Deserialize)]
@@ -34,16 +55,20 @@ impl Ticket {
         })
     }
 
-    pub(crate) fn encode(&self) -> Result<String> {
+    pub(crate) fn encode(&self, protocol: Protocol) -> Result<String> {
         let bytes = postcard::to_stdvec(self)?;
-        Ok(format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes)))
+        Ok(format!(
+            "{}{}",
+            protocol.prefix(),
+            URL_SAFE_NO_PAD.encode(bytes)
+        ))
     }
 
-    pub(crate) fn decode(text: &str) -> Result<(EndpointAddr, [u8; 32])> {
+    pub(crate) fn decode(text: &str, protocol: Protocol) -> Result<(EndpointAddr, [u8; 32])> {
         ensure!(text.len() <= 1024, "ticket too long");
         let raw = URL_SAFE_NO_PAD.decode(
-            text.strip_prefix(PREFIX)
-                .context("unsupported ticket version")?,
+            text.strip_prefix(protocol.prefix())
+                .context("wrong ticket type or unsupported version")?,
         )?;
         let (ticket, rest) = postcard::take_from_bytes::<Self>(&raw)?;
         ensure!(
@@ -72,8 +97,13 @@ mod tests {
         let id = SecretKey::from_bytes(&[7; 32]).public();
         let addr = "192.168.2.3:1234".parse().unwrap();
         let mut ticket = Ticket::new(id, vec![addr]).unwrap();
-        let text = ticket.encode().unwrap();
-        let (decoded, token) = Ticket::decode(&text).unwrap();
+        let text = ticket.encode(Protocol::Pull).unwrap();
+        let push = ticket.encode(Protocol::Push).unwrap();
+        assert!(push.starts_with("trand2-"));
+        assert!(Ticket::decode(&push, Protocol::Pull).is_err());
+        assert!(Ticket::decode(&text, Protocol::Push).is_err());
+        assert_ne!(Protocol::Pull.alpn(), Protocol::Push.alpn());
+        let (decoded, token) = Ticket::decode(&text, Protocol::Pull).unwrap();
         assert_eq!(decoded, EndpointAddr::new(id).with_ip_addr(addr));
         assert_eq!(ticket.token, token);
         for invalid in [
@@ -84,11 +114,13 @@ mod tests {
             &format!("{text}AAA"),
             &"x".repeat(1025),
         ] {
-            assert!(Ticket::decode(invalid).is_err());
+            assert!(Ticket::decode(invalid, Protocol::Pull).is_err());
         }
         for invalid in ["192.168.1.1:0", "198.18.0.1:123", "8.8.8.8:53"] {
             ticket.addresses = vec![invalid.parse().unwrap()];
-            assert!(Ticket::decode(&ticket.encode().unwrap()).is_err());
+            for protocol in [Protocol::Pull, Protocol::Push] {
+                assert!(Ticket::decode(&ticket.encode(protocol).unwrap(), protocol).is_err());
+            }
         }
     }
 }

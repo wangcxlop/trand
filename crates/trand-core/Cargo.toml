@@ -15,7 +15,7 @@ tempfile = "3"
 tokio = { workspace = true, features = ["fs", "io-util"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "test-util"] }
 
 # Measure the same interface and monitor implementations used by iroh.
 [target.'cfg(windows)'.dev-dependencies]

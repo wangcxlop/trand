@@ -4,6 +4,110 @@ use tokio::sync::oneshot;
 
 const LOCAL: Option<IpAddr> = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
 
+#[tokio::test]
+async fn push_rejects_bad_token_then_saves_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("source");
+    let dest = dir.path().join("收件 file");
+    let content = vec![42; 600_000];
+    fs::write(&src, &content)?;
+    let (tx, rx) = oneshot::channel::<String>();
+    let receiving = receive_listen(
+        &dest,
+        LOCAL,
+        |t| {
+            tx.send(t.to_owned())
+                .map_err(|_| anyhow::anyhow!("sender stopped"))
+        },
+        |_, _| {},
+    );
+    let sending = async {
+        let text = rx.await?;
+        let (addr, _) = Ticket::decode(&text, Protocol::Push)?;
+        let wrong =
+            Ticket::new(addr.id, addr.ip_addrs().copied().collect())?.encode(Protocol::Push)?;
+        let err = send_to(&src, &wrong, LOCAL, |_, _| panic!("unauthorized upload"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("rejected"), "{err:#}");
+        assert!(!dest.exists());
+        let report = send_to(&src, &text, LOCAL, |_, _| {}).await?;
+        Ok::<_, anyhow::Error>((text, report))
+    };
+    let (received, (ticket, sent)) = timeout(Duration::from_secs(60), async {
+        tokio::try_join!(receiving, sending)
+    })
+    .await??;
+    assert_eq!(received.blake3, sent.blake3);
+    assert_eq!((sent.route, received.route), (Route::Direct, Route::Direct));
+    assert_eq!(fs::read(&dest)?, content);
+    assert!(
+        receive_listen(
+            &dest,
+            LOCAL,
+            |_| panic!("issued ticket for existing file"),
+            |_, _| {}
+        )
+        .await
+        .is_err()
+    );
+    // The original receiver endpoint is gone. A fresh listener must never accept its token.
+    let (tx, rx) = oneshot::channel::<String>();
+    let other = dir.path().join("other");
+    let second = receive_listen(
+        &other,
+        LOCAL,
+        |t| {
+            tx.send(t.to_owned())
+                .map_err(|_| anyhow::anyhow!("sender stopped"))
+        },
+        |_, _| {},
+    );
+    let replay = async {
+        let fresh = rx.await?;
+        let (addr, _) = Ticket::decode(&fresh, Protocol::Push)?;
+        let mut stale = Ticket::new(addr.id, addr.ip_addrs().copied().collect())?;
+        stale.token = Ticket::decode(&ticket, Protocol::Push)?.1;
+        assert!(
+            send_to(&src, &stale.encode(Protocol::Push)?, LOCAL, |_, _| panic!())
+                .await
+                .is_err()
+        );
+        assert!(!other.exists());
+        send_to(&src, &fresh, LOCAL, |_, _| {}).await
+    };
+    timeout(Duration::from_secs(60), async {
+        tokio::try_join!(second, replay)
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unused_receiver_ticket_expires() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dest = dir.path().join("out");
+    let (tx, rx) = oneshot::channel();
+    let receiving = receive_listen(
+        &dest,
+        LOCAL,
+        |_| tx.send(()).map_err(|_| anyhow::anyhow!("timer stopped")),
+        |_, _| {},
+    );
+    let clock = async {
+        rx.await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(301)).await;
+    };
+    let (result, ()) = tokio::join!(receiving, clock);
+    assert!(matches!(
+        result.unwrap_err().downcast_ref(),
+        Some(ConnectionFailure::Expired)
+    ));
+    assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+    Ok(())
+}
+
 #[cfg(windows)]
 #[tokio::test]
 #[ignore = "requires TRAND_BENCH_IP on a live LAN and a release build"]
@@ -15,7 +119,7 @@ async fn windows_bind_latency() -> Result<()> {
             let mut times = Vec::new();
             for _ in 0..10 {
                 let start = Instant::now();
-                let ep = bind(ip, serving).await?;
+                let ep = bind(ip, serving.then_some(Protocol::Pull)).await?;
                 times.push(start.elapsed().as_secs_f64() * 1000.0);
                 if serving {
                     endpoint::addresses(&ep, ip)?;
@@ -77,8 +181,9 @@ async fn wrong_token_then_valid_peer_and_existing_destination() -> Result<()> {
     );
     let receiving = async {
         let text = rx.await?;
-        let (addr, _) = Ticket::decode(&text)?;
-        let wrong = Ticket::new(addr.id, addr.ip_addrs().copied().collect())?.encode()?;
+        let (addr, _) = Ticket::decode(&text, Protocol::Pull)?;
+        let wrong =
+            Ticket::new(addr.id, addr.ip_addrs().copied().collect())?.encode(Protocol::Pull)?;
         let error = receive(&wrong, &dest, LOCAL, |_, _| {}).await.unwrap_err();
         assert!(error.to_string().contains("rejected"), "{error:#}");
         assert!(!dest.exists());
@@ -119,9 +224,9 @@ async fn no_success_for_forged_confirmation() -> Result<()> {
         |_, _| {},
     );
     let peer = async {
-        let (addr, token) = Ticket::decode(&rx.await?)?;
-        let client = bind(LOCAL, false).await?;
-        let conn = client.connect(addr, ALPN).await?;
+        let (addr, token) = Ticket::decode(&rx.await?, Protocol::Pull)?;
+        let client = bind(LOCAL, None).await?;
+        let conn = client.connect(addr, Protocol::Pull.alpn()).await?;
         let (mut send, mut recv) = conn.open_bi().await?;
         send.write_all(&token).await?;
         assert_eq!(recv.read_to_end(128).await?.len(), 8 + 5 + 32);

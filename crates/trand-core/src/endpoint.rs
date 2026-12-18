@@ -10,7 +10,7 @@ use iroh::{
 };
 use tokio::time::timeout;
 
-pub(crate) const ALPN: &[u8] = b"trand/file/1";
+use crate::ticket::Protocol;
 pub(crate) const IDLE: Duration = Duration::from_secs(30);
 
 pub(crate) fn local(ip: IpAddr) -> bool {
@@ -20,12 +20,12 @@ pub(crate) fn local(ip: IpAddr) -> bool {
     }
 }
 
-pub(crate) async fn bind(ip: Option<IpAddr>, serving: bool) -> Result<Endpoint> {
+pub(crate) async fn bind(ip: Option<IpAddr>, listener: Option<Protocol>) -> Result<Endpoint> {
     let mut builder = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .clear_address_lookup();
-    if serving {
-        builder = builder.alpns(vec![ALPN.to_vec()]);
+    if let Some(protocol) = listener {
+        builder = builder.alpns(vec![protocol.alpn().to_vec()]);
     }
     if let Some(ip) = ip {
         ensure!(local(ip), "bind requires a private LAN or loopback IP");

@@ -18,16 +18,23 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Share a single file using a one-time ticket valid for five minutes
+    /// Share one file. On Windows use --to with a ticket from receive --listen
     Send {
         file: PathBuf,
+        /// Connect outbound to a receiver ticket instead of waiting for an inbound connection
+        #[arg(long, value_name = "RECEIVER_TICKET")]
+        to: Option<String>,
         /// Local LAN IP, or 127.0.0.1 for a same-host test
         #[arg(long)]
         bind: Option<IpAddr>,
     },
-    /// Download and verify a file without overwriting an existing path
+    /// Receive a file using a sender ticket or issue a ticket with --listen
     Receive {
-        ticket: String,
+        #[arg(required_unless_present = "listen", conflicts_with = "listen")]
+        ticket: Option<String>,
+        /// Wait up to five minutes for one sender using send --to
+        #[arg(long)]
+        listen: bool,
         /// New destination file in an existing directory
         #[arg(long)]
         out: PathBuf,
@@ -35,6 +42,13 @@ enum Action {
         #[arg(long)]
         bind: Option<IpAddr>,
     },
+}
+
+fn print_ticket(ticket: &str) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "ticket={ticket}")?;
+    stdout.flush()?;
+    Ok(())
 }
 
 async fn run(action: Action) -> Result<Report> {
@@ -46,27 +60,37 @@ async fn run(action: Action) -> Result<Report> {
             last = Instant::now();
         }
     };
+    let push = matches!(
+        &action,
+        Action::Send { to: Some(_), .. } | Action::Receive { listen: true, .. }
+    );
     let result = match action {
-        Action::Send { file, bind } => {
-            trand_core::send(
-                &file,
-                bind,
-                |ticket| {
-                    let mut stdout = io::stdout().lock();
-                    writeln!(stdout, "ticket={ticket}")?;
-                    stdout.flush()?;
-                    Ok(())
-                },
-                progress,
-            )
-            .await
-        }
-        Action::Receive { ticket, out, bind } => {
-            trand_core::receive(&ticket, &out, bind, progress).await
-        }
+        Action::Send { file, bind, to } => match to {
+            Some(ticket) => trand_core::send_to(&file, &ticket, bind, progress).await,
+            None => trand_core::send(&file, bind, print_ticket, progress).await,
+        },
+        Action::Receive {
+            ticket, out, bind, ..
+        } => match ticket {
+            Some(ticket) => trand_core::receive(&ticket, &out, bind, progress).await,
+            None => trand_core::receive_listen(&out, bind, print_ticket, progress).await,
+        },
     };
     if interactive {
         eprintln!();
+    }
+    if let Err(err) = &result
+        && err.is::<trand_core::ConnectionFailure>()
+    {
+        if push {
+            eprintln!(
+                "Check the LAN address and inbound UDP on the receiver. Direct transfer requires one reachable listener."
+            );
+        } else {
+            eprintln!(
+                "If inbound UDP is blocked on the sender, try receive --listen on the receiver and send --to on the sender."
+            );
+        }
     }
     result
 }

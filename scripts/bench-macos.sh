@@ -2,13 +2,18 @@
 # One side of a Windows <-> Mac trial. Compatible with the system Bash on macOS.
 set -euo pipefail
 if [[ $# -lt 3 || $# -gt 4 ]]; then
-    echo 'Usage: bench-macos.sh sendme|trand send|receive FILE [LOCAL_IP]' >&2
+    echo 'Usage: [RECEIVER_TICKET=1] bench-macos.sh sendme|trand send|receive FILE [LOCAL_IP]' >&2
     exit 2
 fi
 tool=$1
 role=$2
 file=$3
 ip=${4:-}
+receiver_ticket=${RECEIVER_TICKET:-0}
+if [[ $receiver_ticket != 0 && ( $receiver_ticket != 1 || $tool != trand ) ]]; then
+    echo 'RECEIVER_TICKET=1 requires trand' >&2
+    exit 2
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 export PATH="$root/target/release:$PATH"
 case "$tool" in
@@ -28,7 +33,11 @@ esac
 b3sum --version
 dir=$(cd "$(dirname "$file")" && pwd)
 file="$dir/$(basename "$file")"
-printf 'role=%s tun=%s network=%s\n' "$role" "${TUN:-unknown}" "${NETWORK:-unknown}"
+printf 'role=%s tun=%s network=%s receiver_ticket=%s\n' "$role" "${TUN:-unknown}" "${NETWORK:-unknown}" "$receiver_ticket"
+read_ticket() {
+    read -r -s -p 'Ticket (value only): ' ticket
+    printf '\n' >&2
+}
 measure() {
     stat -f 'bytes=%z' "$file"
     b3sum --no-names "$file"
@@ -36,6 +45,10 @@ measure() {
 if [[ $role == send ]]; then
     [[ -f $file ]] || { echo 'Missing source file' >&2; exit 1; }
     measure
+    if [[ $receiver_ticket == 1 ]]; then
+        read_ticket
+        opts+=(--to "$ticket")
+    fi
     if [[ $tool == sendme ]]; then
         opts+=(--ticket-type addresses)
         mkdir -p "$root/target/bench"
@@ -45,8 +58,12 @@ if [[ $role == send ]]; then
     /usr/bin/time -l "$tool" send "$file" ${opts[@]+"${opts[@]}"}
 else
     [[ ! -e $file && ! -L $file ]] || { echo 'Destination exists' >&2; exit 1; }
-    read -r -s -p 'Ticket (value only): ' ticket
-    printf '\n' >&2
+    if [[ $receiver_ticket == 1 ]]; then
+        action=--listen
+    else
+        read_ticket
+        action=$ticket
+    fi
     if [[ $tool == sendme ]]; then
         # Sendme chooses the output basename. Use a fresh directory to avoid collisions.
         [[ -z $(ls -A "$dir") ]] || { echo 'Use an empty receive directory' >&2; exit 1; }
@@ -55,6 +72,6 @@ else
     else
         opts+=(--out "$file")
     fi
-    /usr/bin/time -l "$tool" receive "$ticket" "${opts[@]}"
+    /usr/bin/time -l "$tool" receive "$action" "${opts[@]}"
     measure
 fi
