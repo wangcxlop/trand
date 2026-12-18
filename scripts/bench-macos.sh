@@ -53,6 +53,19 @@ if [[ $role == send ]]; then
         opts+=(--ticket-type addresses)
         mkdir -p "$root/target/bench"
         cd "$root/target/bench"
+        if [[ ${STOP_ON_EOF:-0} == 1 ]]; then
+            # A paired trial owns this sender. SSH EOF or a lost controller must stop it.
+            work=$(mktemp -d "$root/target/bench/sendme.XXXXXXXX")
+            cd "$work"
+            /usr/bin/time -l sh -c 'echo $$ > sender.pid; exec "$@"' sh "$tool" send "$file" "${opts[@]}" &
+            timer=$!
+            read -r -t 360 _ || true
+            if [[ -s sender.pid ]] && kill -0 "$timer" 2>/dev/null; then
+                kill -TERM "$(cat sender.pid)" || true
+            fi
+            wait "$timer" || true
+            exit 0
+        fi
         echo 'After the other host has verified the file, stop Sendme with Ctrl+C.' >&2
     fi
     /usr/bin/time -l "$tool" send "$file" ${opts[@]+"${opts[@]}"}

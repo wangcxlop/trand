@@ -1,0 +1,49 @@
+network,win_tun,mac_tun,round,from,tool,bytes,stage,path,blake3,receiver_ms,mib_s,win_peak,mac_rss,win_bind_ms,win_handshake_ms,win_data_ms,win_save_ms,win_confirm_ms,win_shutdown_ms,mac_bind_ms,mac_handshake_ms,mac_data_ms,mac_save_ms,mac_confirm_ms,mac_shutdown_ms
+online,off,off,1,Mac,sendme,4096,complete,unknown,match,170.87,0.023,20262912,15613952,,,,,,,,,,,,
+online,off,off,1,Mac,trand,4096,complete,direct,match,94.47,0.041,18956288,13975552,31.823,10.633,0.157,1.298,10.984,6.448,2.264,8.813,0.037,0.000,11.633,9.749
+online,off,off,1,Mac,sendme,1073741824,complete,unknown,match,70611.74,14.502,24662016,19431424,,,,,,,,,,,,
+online,off,off,1,Mac,trand,1073741824,complete,direct,match,94445.54,10.842,21004288,18432000,80.252,10.498,94274.530,15.032,17.896,6.934,2.197,8.122,94265.655,0.000,45.866,6.250
+online,off,off,1,Windows,sendme,4096,peer timeout,unknown,unverified,30040,,19726336,16596992,,,,,,,,,,,,
+online,off,off,1,Windows,trand,4096,complete,direct,match,120,0.033,19218432,14024704,50.593,13.345,0.100,0.000,11.125,11.073,2.190,10.918,0.151,4.041,9.139,7.858
+online,off,off,1,Windows,sendme,1073741824,peer timeout,unknown,unverified,30040,,20340736,16498688,,,,,,,,,,,,
+online,off,off,1,Windows,trand,1073741824,complete,direct,match,61120,16.754,22396928,15286272,47.307,11.894,60959.155,0.000,50.819,5.765,3.144,10.042,60996.643,6.807,5.871,5.600
+online,off,off,2,Mac,sendme,4096,complete,unknown,match,187.14,0.021,20205568,15581184,,,,,,,,,,,,
+online,off,off,2,Mac,trand,4096,complete,direct,match,117.07,0.033,19210240,13893632,37.425,11.612,0.254,8.806,10.449,5.625,2.329,9.441,0.048,0.000,18.011,11.059
+online,off,off,2,Mac,sendme,1073741824,complete,unknown,match,65730.53,15.579,24829952,19365888,,,,,,,,,,,,
+online,off,off,2,Mac,trand,1073741824,complete,direct,match,63726.66,16.069,20135936,18595840,86.372,14.077,63533.448,11.566,33.394,7.325,2.302,11.147,63517.576,0.000,33.481,34.575
+online,off,off,2,Windows,sendme,4096,peer timeout,unknown,unverified,30040,,19628032,16580608,,,,,,,,,,,,
+online,off,off,2,Windows,trand,4096,complete,direct,match,130,0.03,19218432,14008320,47.092,11.724,0.205,0.000,13.194,14.101,2.283,9.916,0.152,4.320,14.957,5.492
+online,off,off,2,Windows,sendme,1073741824,peer timeout,unknown,unverified,30030,,20344832,16449536,,,,,,,,,,,,
+online,off,off,2,Windows,trand,1073741824,complete,direct,match,61070,16.768,22331392,15171584,58.088,12.019,60904.434,0.000,48.361,6.239,2.260,10.426,60937.839,7.431,5.401,5.730
+online,off,off,3,Mac,sendme,4096,complete,unknown,match,172.68,0.023,20344832,15630336,,,,,,,,,,,,
+online,off,off,3,Mac,trand,4096,complete,direct,match,108,0.036,19288064,13959168,41.687,12.260,0.257,2.565,8.287,8.415,2.235,10.184,0.059,0.000,11.417,8.997
+online,off,off,3,Mac,sendme,1073741824,complete,unknown,match,65917.04,15.535,24055808,19398656,,,,,,,,,,,,
+online,off,off,3,Mac,trand,1073741824,complete,direct,match,69145.53,14.809,20029440,18415616,79.018,14.102,68940.553,16.140,46.321,5.876,2.365,12.822,68892.361,0.000,111.479,6.273
+online,off,off,3,Windows,sendme,4096,peer timeout,unknown,unverified,30040,,19836928,16711680,,,,,,,,,,,,
+online,off,off,3,Windows,trand,4096,complete,direct,match,160,0.024,19169280,13942784,62.188,15.415,0.228,0.000,14.364,13.792,2.329,14.314,0.280,4.004,13.447,6.026
+online,off,off,3,Windows,sendme,1073741824,peer timeout,unknown,unverified,30040,,20369408,16547840,,,,,,,,,,,,
+online,off,off,3,Windows,trand,1073741824,complete,direct,match,60020,17.061,22151168,15073280,37.553,12.827,59872.933,0.000,45.656,6.343,2.277,11.078,59904.033,8.580,5.915,6.484
+online,off,on,1,Mac,sendme,4096,complete,unknown,match,159.74,0.024,20369408,15646720,,,,,,,,,,,,
+online,off,on,1,Mac,trand,4096,complete,direct,match,100.85,0.039,19259392,14008320,30.557,11.744,0.476,2.767,7.371,8.063,2.359,10.150,0.037,0.000,16.111,8.895
+online,off,on,1,Mac,sendme,1073741824,complete,unknown,match,62618.67,16.353,24621056,19169280,,,,,,,,,,,,
+online,off,on,1,Mac,trand,1073741824,complete,direct,match,59487.52,17.214,20021248,18595840,51.787,13.392,59307.974,27.302,33.658,7.032,2.365,13.058,59275.324,0.000,69.133,33.864
+online,off,on,1,Windows,sendme,4096,peer timeout,unknown,unverified,30040,,19771392,16072704,,,,,,,,,,,,
+online,off,on,1,Windows,trand,4096,complete,direct,match,140,0.028,19288064,13991936,52.932,12.461,0.154,0.000,11.831,15.694,2.916,11.232,0.143,2.995,14.525,7.587
+online,off,on,1,Windows,sendme,1073741824,peer timeout,unknown,unverified,30040,,20418560,16056320,,,,,,,,,,,,
+online,off,on,1,Windows,trand,1073741824,complete,direct,match,62480,16.389,22364160,14958592,50.500,13.800,62305.588,0.000,44.311,9.611,2.502,11.104,62333.874,7.935,10.091,10.721
+online,on,off,1,Mac,sendme,4096,complete,unknown,match,3481.32,0.001,20209664,16154624,,,,,,,,,,,,
+online,on,off,1,Mac,trand,4096,complete,direct,match,129.84,0.03,19288064,13844480,45.904,14.776,0.255,1.814,16.617,9.342,2.226,13.773,0.076,0.000,11.964,18.138
+online,on,off,1,Mac,sendme,1073741824,complete,unknown,match,65662.52,15.595,23846912,19316736,,,,,,,,,,,,
+online,on,off,1,Mac,trand,1073741824,complete,direct,match,59506.33,17.208,20914176,18415616,91.696,14.011,59338.068,16.406,5.900,5.546,2.194,11.389,59312.094,0.000,51.346,5.755
+online,on,off,1,Windows,sendme,4096,peer timeout,unknown,unverified,30040,,19771392,16547840,,,,,,,,,,,,
+online,on,off,1,Windows,trand,4096,complete,direct,match,150,0.026,19222528,13942784,62.652,13.852,0.145,0.000,13.492,10.419,2.190,13.332,0.209,4.618,8.244,8.389
+online,on,off,1,Windows,sendme,1073741824,peer timeout,unknown,unverified,30030,,20279296,16531456,,,,,,,,,,,,
+online,on,off,1,Windows,trand,1073741824,complete,direct,match,71250,14.372,22441984,16302080,56.755,18.586,71067.167,0.000,46.009,12.443,2.187,15.816,71102.748,4.788,9.989,11.041
+online,on,on,1,Mac,sendme,4096,complete,unknown,match,3501.43,0.001,20328448,16056320,,,,,,,,,,,,
+online,on,on,1,Mac,trand,4096,complete,direct,match,92.34,0.042,18837504,13942784,32.183,11.466,0.230,1.823,11.151,5.761,2.309,9.072,0.039,0.000,11.488,9.491
+online,on,on,1,Mac,sendme,1073741824,complete,unknown,match,66788.54,15.332,24408064,19398656,,,,,,,,,,,,
+online,on,on,1,Mac,trand,1073741824,complete,direct,match,60616.56,16.893,20049920,18857984,86.180,9.409,60407.564,27.053,34.223,6.474,2.389,7.583,60386.831,0.000,53.832,33.915
+online,on,on,1,Windows,sendme,4096,peer timeout,unknown,unverified,30050,,19623936,16187392,,,,,,,,,,,,
+online,on,on,1,Windows,trand,4096,complete,direct,match,130,0.03,19259392,13942784,44.356,12.091,0.082,0.000,13.855,9.987,3.290,10.770,2.350,4.159,11.298,5.757
+online,on,on,1,Windows,sendme,1073741824,peer timeout,unknown,unverified,30030,,20254720,16056320,,,,,,,,,,,,
+online,on,on,1,Windows,trand,1073741824,complete,direct,match,62390,16.413,22417408,14925824,51.499,13.656,62186.759,0.000,46.246,43.265,2.296,11.263,62218.862,6.798,42.512,8.623

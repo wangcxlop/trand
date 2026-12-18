@@ -163,6 +163,57 @@ RECEIVER_TICKET=1 NETWORK=online bash scripts/bench-macos.sh trand receive ./tar
 
 Windows 回环复用已消费的接收票据时握手超时，发送进程退出码 1，原收件哈希未变。自动化测试通过 Tokio 的 `test-util` 特性推进虚拟时间，验证接收方在五分钟后停止等待，正式构建不启用该测试特性。
 
+## 双机矩阵脚本
+
+两端先用相同提交构建 release，Mac 另同步本次的 `scripts/bench-macos.sh`。Mac 仓库放在用户主目录的直接子目录中。在两端的 `target/bench/input` 预置相同的 `random-4096.bin` 和 `random-1073741824.bin`。Windows 将 Sendme 和 b3sum 放入 `target/bench/tools`，Mac 使用 `target/bench/tools/bin`。Windows 需能通过密钥登录 Mac，并在 `target/bench/mac_known_hosts` 中保存已当面核验的主机公钥。
+
+以下在 Windows 的 PowerShell 7 运行。先在两台设备上确认实际 TUN 状态，按实际情况填写参数。脚本不会自行更改代理或防火墙。地址、账号与仓库名均为示例。
+
+```powershell
+$pair = @{
+    WindowsIP = '192.168.1.20'
+    MacIP = '192.168.1.21'
+    MacUser = 'tester'
+    MacRepo = 'trand'
+}
+.\scripts\bench-pair.ps1 @pair -WindowsTun on -MacTun off
+.\scripts\bench-pair.ps1 @pair -WindowsTun off -MacTun off -Rounds 3
+```
+
+每轮按方向和大小依次运行 Sendme、Trand。Windows 始终主动建立 Trand 连接，发件使用接收票据，收件使用发送票据。SSH 仅用于控制测试、交接票据和获取指标。每次在 `target/bench/pair-*` 的独立目录下运行，Windows 保存工具版本及逐次 `results.jsonl`。检查 `status`、`stage` 和 `path` 判断每项是否通过。单项失败不终止其他测试。可通过 `-CheckState` 传入在状态不匹配时抛出异常的检查脚本块。
+
+无外网测试须从联网的 Windows 本地控制台启动。先关闭双方 TUN，保留系统代理原设置。预检完成且控制台提示后，只断开路由器的外网出口。不要关闭 Wi-Fi 或局域网。看到恢复提示或脚本异常时立即恢复外网。
+
+```powershell
+.\scripts\bench-offline-pair.ps1 @pair -PreflightOnly
+.\scripts\bench-offline-pair.ps1 @pair
+```
+
+监控日志保存在 Windows 的 `target/bench/uplink-*.csv`。监控通过 SSH 确认局域网连接，在两台设备上绕过系统 HTTP 代理，分别检查按域名访问的 HTTPS 站点和预先固定 IPv4、保留 TLS 主机名校验的站点。任何 HTTP 响应均表明存在外网连接。只有两端连续两轮全部探测失败、局域网仍可用且操作人员实际断开上联时才认可无外网结果。测试中出现外网恢复、SSH 失联或监控中断时弃用该批次。
+
+### Clash Verge 双机实测（2026-12-18）
+
+[逐轮数据](lan-matrix-2026-12-18.csv) 中，`from` 表示文件来源，`win_peak` 和 `mac_rss` 分别是 Windows 峰值工作集和 Mac 最大驻留内存，单位均为字节。`receiver_ms` 是接收进程总用时，超时行表示等待到失败的时间。未取得的指标留空。
+
+Windows 与 Mac mini 使用 `b0f57fa` 的 Trand 0.1.0 release、Sendme 0.37.2 和 b3sum 1.8.9。Windows 绑定 WLAN，Mac 绑定 en1。保留系统代理与原防火墙设置，通过本地控制接口读取两端实际 TUN 状态，切换后检查网卡及局域网路由，每次传输前后再读开关。测试开始时双方均开启 TUN。两款工具均禁用中继。
+
+联网条件下 Trand 24/24 次直连，收件长度和独立 BLAKE3 均匹配。表中双关为三轮中位数，其余组合每方向、每种大小各一轮。绑定时间取每行全部 Trand 传输的 Windows 端中位数。收件计时包含接收端出票后等待自动交接的时间。
+
+| Windows TUN | Mac TUN | 直连校验 | Windows 绑定（ms） | 4 KiB Windows → Mac（ms） | 4 KiB Mac → Windows（ms） | 1 GiB Windows → Mac（MiB/s） | 1 GiB Mac → Windows（MiB/s） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 开 | 开 | 4/4 | 47.93 | 130 | 92 | 16.41 | 16.89 |
+| 开 | 关 | 4/4 | 59.70 | 150 | 130 | 14.37 | 17.21 |
+| 关 | 开 | 4/4 | 51.14 | 140 | 101 | 16.39 | 17.21 |
+| 关 | 关 | 12/12 | 48.95 | 130 | 108 | 16.77 | 14.81 |
+
+Windows 绑定最慢 91.70 ms。双关基线的 Mac → Windows 大文件吞吐分别为 10.84、16.07、14.81 MiB/s。单轮组合不足以判断 TUN 对吞吐的影响。
+
+Sendme 的 Windows → Mac 共 12 次，Mac 接收进程均在约 30 秒后报告超时，未确认路径。Mac → Windows 共 12 次，均通过长度和哈希校验，工具未明确报告路径。按上表顺序，1 GiB 吞吐为 15.33、15.60、16.35、15.54 MiB/s。Sendme 使用发送方出票，Windows 发件时连接发起方向与 Trand 相反。
+
+### 无外网预检（2026-12-18）
+
+双方关闭 TUN 后，固定 IPv4 的 HTTPS 探测和基于域名的探测均有成功响应，局域网 SSH 正常。等待窗口内 64 次采样均显示两端仍可联网，未观察到外网出口断开。脚本超时退出，未执行离线传输，该项待实测。已恢复并核对双方 TUN 开启、系统代理开启，Windows 无 Trand 或 Sendme 应用放行规则。已清理本轮 18 份大文件收件副本。
+
 ## Android 与跨网络
 
 - Android 接入后，在真机上测试 Android ↔ Windows 和 Android ↔ macOS。每对设备双向传输两种大小的文件，覆盖系统文件选择和收件保存，核对哈希。
