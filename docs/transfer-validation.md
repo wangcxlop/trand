@@ -68,6 +68,72 @@ TUN=off NETWORK=online bash scripts/bench-macos.sh sendme receive ./target/bench
 
 Trand 五轮 4 KiB 收件用时为 106–128 ms，其中启动约 0.7–0.8 ms，绑定约 28–48 ms，握手约 4–6 ms，落盘约 2–9 ms，确认约 26–39 ms，端点关闭均低于 1 ms。早期约 4.3 秒的进程退出延迟在这五轮未复现。收件约 19 MiB 时中止发送进程，收件方退出码为 1，未创建最终文件，临时文件残留为 0。两个工具的跨机脚本入口也通过同一台 Windows 的 WLAN IPv4 完成了 4 KiB 票据和独立哈希检查。真实 Windows ↔ Mac mini、断网及 Clash TUN 矩阵待测。
 
+## Windows 与 Mac mini 联测（2026-12-18）
+
+两端从 `d04e014` 构建 Trand 0.1.0 release，基线为 Sendme 0.37.2，独立校验使用 b3sum 1.8.9。Windows WLAN 与 Mac mini（arm64，macOS 27.2.1，en1）在同一局域网，保留外网和原有隧道接口（Windows Meta、Mac utun4）。两端绑定各自的局域网 IPv4，禁用中继。未独立确认 Mac 隧道所属程序，本轮不计入双端关闭 TUN 的基线。
+
+Windows WLAN 使用公用网络配置。原配置下 Mac → Windows 的 4 KiB 文件均通过校验，Windows → Mac 的 Sendme 接收超时，Trand 在 QUIC 握手阶段超时，均约 30 秒。Windows 发送文件时由 Mac 发起连接。仅为这台 Mac 到 Windows WLAN 上两个程序的 UDP 入站添加临时允许规则后，复测结果如下。
+
+4 KiB 双向各三轮，两款工具共 12 次收件的大小和 BLAKE3 均匹配。按接收进程总用时取中位数，Windows → Mac 的 Sendme 为 60 ms，Trand 为 40 ms（Mac 计时分辨率 10 ms）。Mac → Windows 分别为 4305 ms 和 3495 ms。Trand 在 Windows 接收时绑定端点用了 3191–3210 ms，握手用了 62–192 ms。小文件延迟主要发生在绑定阶段。
+
+1 GiB 使用相同随机样本，反向测试前通过 SSH 在 Mac 预置源文件。下表各项均为三轮中位数。Windows 按约 10 ms 间隔采样进程峰值工作集，Mac 以 `/usr/bin/time -l` 记录最大驻留内存。路径来自工具输出，Sendme 未明确报告路径。
+
+| 方向 | 工具 | 接收总用时（秒） | 端到端吞吐（MiB/s） | Windows 峰值工作集（MiB） | Mac 最大驻留内存（MiB） | 大小与 BLAKE3 | 路径 |
+| --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| Windows → Mac | Sendme | 65.85 | 15.55 | 23.3 | 17.6 | 3/3 | 未知 |
+| Windows → Mac | Trand | 62.06 | 16.50 | 21.1 | 14.4 | 3/3 | 直连 |
+| Mac → Windows | Sendme | 65.15 | 15.72 | 23.2 | 18.5 | 3/3 | 未知 |
+| Mac → Windows | Trand | 67.18 | 15.24 | 19.1 | 16.5 | 3/3 | 直连 |
+
+测试后删除两条临时规则并核对活动策略。另起一轮 Mac → Windows 的 Trand 传输，观察到临时文件达到 16.5 MiB 后终止本轮 Mac 发送进程。Windows 报读取超时，退出码 1，收件目录为空。该项模拟发送进程中止。物理断网、保留局域网断开外网、双端关闭 TUN 及各端单独开启 Clash TUN 仍待验证。
+
+## Windows 端点绑定优化回归（2026-12-18）
+
+### 原因与复现
+
+iroh 1.6.0 创建端点时通过 netwatch 0.20.3 枚举接口。netdev 0.48.1 在 Windows 邻居表缺少网关硬件地址时同步调用 `SendARP`，可能等待数秒。使用本地补丁后仅查询邻居表，保留网关 IP。未更改 QUIC、超时、票据、校验或计时边界。
+
+以下为同机分项探测的单次样本，测量内容有重叠，不能相加。修复前 UDP 绑定 1.68 ms，DNS 初始化 0.10 ms，默认路由查询 8.42 ms，网卡枚举 2169 ms，网络监控初始化 4200 ms。修复后网卡枚举 4.04 ms，网络监控初始化 13.55 ms。没有按网卡追踪 ARP，因此无法确定具体哪一个网关没有响应。
+
+用下面的命令单独运行 Windows 诊断。两个测试显式引用 iroh 已依赖的 netdev 和 netwatch，用于测量各组件。常规测试跳过依赖实机网络和耗时阈值的用例。
+
+```powershell
+$env:TRAND_BENCH_IP = Read-Host '本机 WLAN 的局域网 IPv4'
+cargo test --locked --release -p trand-core windows_ -- --ignored --nocapture --test-threads=1
+```
+
+同一进程内每种模式、每个角色各创建并关闭 10 个端点。下表单位为 ms，斜线前为中位数，后为最大值。六组中位数均低于 100 ms。
+
+| 绑定方式 | 发送端 | 接收端 |
+| --- | ---: | ---: |
+| WLAN | 14.54 / 109.68 | 18.32 / 26.68 |
+| 回环 | 15.56 / 18.51 | 15.82 / 18.06 |
+| 自动 | 14.63 / 20.97 | 14.20 / 15.73 |
+
+### 双机结果
+
+两端用同一修复版源码和锁文件构建 release。Mac 校验源码包 SHA-256 后编译。沿用前一节的局域网、原有隧道接口、临时入站规则范围、工具版本和样本。每次传输均启动新进程，Windows 发送端绑定时间发生在交出票据之前，不计入 Mac 收件总用时。
+
+4 KiB 测试中 Trand 双向各 10 次均直连，Sendme 双向各 3 次均禁用中继、实际路径未知。26 次收件大小和 BLAKE3 全部匹配。下表单位为 ms。
+
+| 方向 | Trand 原收件中位数 | Trand 新收件中位数 / 最慢 | Windows 新绑定中位数 / 最慢 | Sendme 收件中位数 / 最慢 |
+| --- | ---: | ---: | ---: | ---: |
+| Windows → Mac | 40 | 50 / 60 | 31.28 / 35.21 | 60 / 80 |
+| Mac → Windows | 3495 | 109 / 139 | 38.48 / 48.17 | 4300 / 4538 |
+
+1 GiB 每个方向、每款工具各 3 次。全部通过大小与 BLAKE3 校验，Trand 均为直连，Sendme 禁用中继、路径未知。沿用上节的内存测量口径，吞吐和内存取中位数。
+
+| 方向 | 工具 | 收件中位数 / 最慢（秒） | 吞吐（MiB/s） | Windows 峰值工作集（MiB） | Mac 最大驻留内存（MiB） |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Windows → Mac | Sendme | 67.98 / 79.20 | 15.06 | 23.1 | 17.5 |
+| Windows → Mac | Trand | 62.56 / 64.79 | 16.37 | 21.3 | 14.4 |
+| Mac → Windows | Sendme | 66.43 / 68.88 | 15.42 | 23.0 | 18.5 |
+| Mac → Windows | Trand | 65.15 / 119.35 | 15.72 | 19.1 | 17.6 |
+
+相比原版，Trand 两个方向的吞吐中位数分别变化 −0.8% 和 +3.1%。大文件测试中 Windows 发送端绑定中位数 70.49 ms，最大 171.45 ms，接收端中位数 80.99 ms，最大 83.44 ms。Mac → Windows 第二轮仅 8.58 MiB/s，该轮绑定 78 ms，握手 13 ms，数据阶段 119.15 秒，波动原因未确定。三轮全部计入结果。
+
+另在观察到临时文件增长后中止发送进程。Windows → Mac 在 22.5 MiB 时触发，Mac → Windows 在 17.5 MiB 时触发。两端接收进程均报读取超时，退出码为 1，收件目录为空。已核对临时防火墙规则全部移除。默认入站策略仍可能阻止 Windows 发送文件。
+
 ## Android 与跨网络
 
 - Android 接入后，在真机上测试 Android ↔ Windows 和 Android ↔ macOS。每对设备双向传输两种大小的文件，覆盖系统文件选择和收件保存，核对哈希。

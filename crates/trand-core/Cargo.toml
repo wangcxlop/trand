@@ -16,3 +16,8 @@ tokio = { workspace = true, features = ["fs", "io-util"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync"] }
+
+# Measure the same interface and monitor implementations used by iroh.
+[target.'cfg(windows)'.dev-dependencies]
+netdev = "0.48.1"
+netwatch = "0.20.3"

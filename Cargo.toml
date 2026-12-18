@@ -1,6 +1,11 @@
 [workspace]
 members = ["crates/trand-cli", "crates/trand-core"]
 resolver = "3"
+exclude = ["vendor/netdev"]
+
+[patch.crates-io]
+# Avoid synchronous gateway ARP during Windows interface enumeration.
+netdev = { path = "vendor/netdev" }
 
 [workspace.dependencies]
 anyhow = "1"
