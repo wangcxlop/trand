@@ -1,0 +1,59 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+    id 'org.jetbrains.kotlin.android' version '2.1.20'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.1.20'
+}
+
+android {
+    namespace 'dev.trand.app'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+    defaultConfig {
+        applicationId 'dev.trand.app'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    buildFeatures { compose true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    sourceSets.main.jniLibs.srcDir 'build/rust'
+}
+
+// Keep the ABI, page alignment and Rust output identical for IDE and CLI builds.
+def windows = System.getProperty('os.name').startsWith('Windows')
+def host = windows ? 'windows' : (System.getProperty('os.name').startsWith('Mac') ? 'darwin' : 'linux')
+def bin = new File(android.sdkDirectory, "ndk/${android.ndkVersion}/toolchains/llvm/prebuilt/${host}-x86_64/bin")
+def cc = new File(bin, 'aarch64-linux-android26-clang' + (windows ? '.cmd' : ''))
+def rustRoot = rootDir.parentFile
+def rustLib = new File(rustRoot, 'target/aarch64-linux-android/release/libtrand_android.so')
+def nativeBuild = tasks.register('buildRust', Exec) {
+    workingDir rustRoot
+    environment 'CC_aarch64_linux_android', cc
+    environment 'AR_aarch64_linux_android', new File(bin, 'llvm-ar' + (windows ? '.exe' : ''))
+    environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER', cc
+    environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS', '-C link-arg=-Wl,-z,max-page-size=16384'
+    commandLine 'cargo', 'build', '--locked', '--release', '--target', 'aarch64-linux-android', '-p', 'trand-android', '--target-dir', 'target'
+}
+def stageRust = tasks.register('stageRust', Copy) {
+    dependsOn nativeBuild
+    from rustLib
+    into layout.buildDirectory.dir('rust/arm64-v8a')
+}
+tasks.named('preBuild').configure { dependsOn stageRust }
+
+dependencies {
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    implementation platform('androidx.compose:compose-bom:2025.04.01')
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1'
+}

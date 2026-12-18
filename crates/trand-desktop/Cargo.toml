@@ -1,0 +1,10 @@
+[package]
+name = "trand-desktop"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+trand-core = { path = "../trand-core" }
+tokio = { workspace = true, features = ["sync"] }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11"] }
+rfd = "0.15"

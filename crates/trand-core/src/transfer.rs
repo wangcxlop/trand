@@ -91,10 +91,23 @@ pub(crate) async fn download(
     destination: &Path,
     progress: impl FnMut(u64, u64),
 ) -> Result<Payload> {
+    download_expected(stream, destination, None, progress).await
+}
+
+pub(crate) async fn download_expected(
+    stream: &mut (impl AsyncRead + Unpin),
+    destination: &Path,
+    expected: Option<u64>,
+    progress: impl FnMut(u64, u64),
+) -> Result<Payload> {
     let bytes = timeout(IDLE, stream.read_u64())
         .await
         .context("waiting for file size timed out")?
         .context("sender rejected ticket or closed")?;
+    ensure!(
+        expected.is_none_or(|size| size == bytes),
+        "file size changed"
+    );
     let dir = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

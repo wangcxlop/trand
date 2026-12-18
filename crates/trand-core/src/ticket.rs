@@ -13,6 +13,7 @@ const MAX_ADDRESSES: usize = 16;
 pub(crate) enum Protocol {
     Pull,
     Push,
+    Chat,
 }
 
 impl Protocol {
@@ -20,6 +21,7 @@ impl Protocol {
         match self {
             Self::Pull => "trand1-",
             Self::Push => "trand2-",
+            Self::Chat => "trand-chat1-",
         }
     }
 
@@ -27,6 +29,7 @@ impl Protocol {
         match self {
             Self::Pull => b"trand/file/1",
             Self::Push => b"trand/push/1",
+            Self::Chat => b"trand/chat/1",
         }
     }
 }

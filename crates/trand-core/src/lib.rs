@@ -1,4 +1,5 @@
-//! One-shot, ticket-authenticated LAN file transfers.
+//! Ticket-authenticated LAN file transfers and temporary conversations.
+pub mod chat;
 mod endpoint;
 #[cfg(test)]
 mod tests;

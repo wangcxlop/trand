@@ -1,5 +1,58 @@
 # 传输验证
 
+## 2026-12-18 Android ARM64 真机回归
+
+OPPO Find X9（Android 17、API 37、arm64-v8a）在校园 Wi-Fi 创建邀请。Windows 和 Mac mini 分别加入。ADB 仅负责启动手机上的 release 版 `chat_probe`、准备样本和采集指标，测试负载走 Wi-Fi。每种大小各建立一次会话，均为 `Direct`，先由手机发出再反向传输。没有更改防火墙、TUN 或校园网出口。
+
+| 发送端 → 接收端 | 4 KiB | 1 GiB | 1 GiB 平均速度 |
+| --- | ---: | ---: | ---: |
+| OPPO → Windows | 30.73 ms | 135.59 s | 7.55 MiB/s |
+| Windows → OPPO | 39.70 ms | 133.96 s | 7.64 MiB/s |
+| OPPO → Mac | 27.26 ms | 106.85 s | 9.58 MiB/s |
+| Mac → OPPO | 113.79 ms | 167.49 s | 6.11 MiB/s |
+
+每项计时取发送端请求至保存回执的单次耗时。手机每次会话先同时收发三组文字，包括中文、表情、链接、多行代码和 64 KiB 边界，逐条比较并验证回执，最后验证断开。1 GiB 会话中约每 900 ms 采样手机测试进程的 VmHWM，配对 Windows 时最高 29.07 MiB，配对 Mac 时最高 28.39 MiB。Windows 测试进程峰值工作集 21.36 MiB，Mac 测试进程峰值 RSS 17.88 MiB。以上不包含 Compose 界面或文档提供程序开销。
+
+四个方向的 BLAKE3 均与下方桌面样本一致。每份收件另外核对了 SHA-256。
+
+- 4 KiB 为 `00a2540be91611b3353466dbf5e2a23b185aacefc51bf3acc5cff1f1376060b8`
+- 1 GiB 为 `5c9d2181d35904dcdef6dbe4da5ebc7b3da1692e9f0f7bdbbfcd1c6bedadb7b3`
+
+独立探针没有 JVM，网络库探测 Android 上下文时打印了可恢复的 `android context was not initialized`，进程继续完成所有收发并正常退出。APK 在首次连接前通过 JNI 注册 Application 全局引用。调试 APK 通过签名及 16 KiB ZIP 对齐检查。
+
+### OPPO 已安装 APK 联测
+
+在 OPPO 安装 Trand 和 AndroidX 测试包。由 APK 创建邀请，Windows 和 Mac 分别作为加入端，两次均报告 `Direct`，每次两个测试全部通过。覆盖分享文字草稿与清空、三轮双向文字、送达确认、分享文件 Intent、MediaStore 文档读写和断开后清空。手机逐字节检查收件，Windows 比较 SHA-256，Mac 用 cmp 比对。4 KiB 零值样本的 BLAKE3 为 `b6fb73fc46938c981e2b0b4b1ef282adcfc89854d01bfe3972fdc4785b41b2c7`。
+
+| 桌面对端 | 三轮双向文字 | 桌面接收 4 KiB | 桌面发送 4 KiB |
+| --- | ---: | ---: | ---: |
+| Windows | 395.09 ms | 143.79 ms | 114.82 ms |
+| Mac mini | 251.04 ms | 184.86 ms | 195.53 ms |
+
+上表为桌面探针单次计时，包含应用事件处理及测试轮询。1 GiB 数据来自独立探针，未通过 APK 界面重复大文件测试。
+
+另用 ACTION_SEND 启动手机实际界面，验证文字进入草稿、创建邀请和结束后清空。随后手机主动加入 Mac 创建的会话，收到 Mac 文字，发送分享草稿后显示「已送达」。系统「选择文件」和「另存为」均成功打开并取消。后者显示「已拒绝」，仍可收到 Mac 的下一条消息。结束会话后回到首页。实际文件内容校验由上述 MediaStore 测试完成，未在系统选择器中选取个人文件，也未手动从第三方应用的分享菜单进入。联测结束已卸载测试包，保留 Trand 主应用。
+
+应用层复测使用 `android/gradlew.bat -p android :app:assembleDebug :app:assembleDebugAndroidTest` 生成两个包。在已授权的手机安装这两个调试包后，使用 `adb shell am instrument -w -r -e peer true dev.trand.app.test/androidx.test.runner.AndroidJUnitRunner`，将测试状态中的一次性 pair 值通过标准输入传给桌面 `chat_probe join`。桌面端输入为 4096 个零字节，输出须为新路径。不要保存带邀请的原始测试输出。
+
+## 2026-12-18 临时会话回归
+
+Windows 以加入端运行，Apple Silicon Mac mini 创建邀请。两端指定校园网 WLAN 的 IPv4 地址，使用 release 构建的 `trand-core/examples/chat_probe.rs`。未修改防火墙、TUN 或路由器。每种文件大小各建一次会话，两端均报告 `Direct`。本轮验证会话核心，没有模拟断开学校外网，也没有在两台机器上手动操作图形界面。
+
+每次连接两端同时发送三轮内容，包括中文、表情、多行代码、链接和恰好 65,536 字节的消息，逐条匹配并等待回执。Windows 侧三轮共耗时分别为 95.00 ms、86.05 ms。随后在同一连接先后传输两个方向的文件，最后 Windows 发结束消息并关闭，Mac 检测到断开。所有步骤成功。
+
+| 样本 | Mac → Windows | Windows → Mac | Windows 峰值工作集 | Mac 峰值 RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 4 KiB | 24.36 ms | 19.98 ms | 19.00 MiB | 13.30 MiB |
+| 1 GiB | 61.48 s（16.65 MiB/s） | 60.10 s（17.04 MiB/s） | 21.31 MiB | 17.69 MiB |
+
+时间从发送文件请求到收到保存回执，每方向单次测量。内存统计覆盖该大小的完整双向测试进程，Windows 每 100 ms 读取 PeakWorkingSet64，Mac 使用 `/usr/bin/time -l`。数值不包含桌面渲染。双方发送及接收的 BLAKE3 与独立 `b3sum` 复核结果一致。
+
+- 4 KiB 为 `ca8af71500616f5d7f2626e89215f9c8799d12e97c81881ea956f329b03acf66`
+- 1 GiB 为 `74a9d3400fc3d00bda2494cff1041995f544cfca9068a678a36ae88b499ee8f4`
+
+复测时两端先执行 `cargo build --release --locked -p trand-core --example chat_probe`。在 Mac 运行 `chat_probe host <本机IP> <测试源文件> <新收件路径>`，将标准输出首行通过私密通道传给 Windows 的 `chat_probe join <本机IP> <测试源文件> <新收件路径>` 标准输入。测试程序自动接收一个样本，仅用于受控测试。不要把邀请写入报告或公开日志。桌面应用要求接收者确认保存。
+
 ## 桌面原型
 
 在两端安装 [Sendme 0.37.2](https://github.com/n0-computer/sendme/releases/tag/v0.37.2) 和 `b3sum`。先禁用 Sendme 中继，用包含局域网地址的票据测基线，再用同一网络和文件测试同一提交的 Trand。先在给定方向使用同一份 4 KiB 和 1 GiB（1,073,741,824 字节）文件跑两款工具。之后对调发送端与接收端。每次都用 `b3sum` 核对源和收件的 BLAKE3。

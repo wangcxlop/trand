@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/trand-cli", "crates/trand-core"]
+members = ["crates/trand-cli", "crates/trand-core", "crates/trand-desktop", "crates/trand-android"]
 resolver = "3"
 exclude = ["vendor/netdev"]
 
