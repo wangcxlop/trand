@@ -12,6 +12,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class TrandApp : Application() {
+    // One in-memory session shared by the activity and the foreground service.
+    internal val chat by lazy { ChatModel(this) }
     private val vault by lazy { AtomicFile(File(noBackupFilesDir, "paired.v1")) }
 
     private fun key(): SecretKey {

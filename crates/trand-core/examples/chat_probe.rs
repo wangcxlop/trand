@@ -75,7 +75,7 @@ async fn main() -> Result<()> {
     }
     ensure!(args.len() == 5, "host|join IP input output");
     let host = matches!(args[1].as_str(), "host" | "pair-host");
-    ensure!(host || matches!(args[1].as_str(), "join" | "pair-join"));
+    ensure!(host || matches!(args[1].as_str(), "join" | "pair-join" | "profile"));
     let ip = Some(args[2].parse()?);
     let vault = std::sync::Arc::new(Volatile::default());
     let c = if args[1].starts_with("pair-") {
@@ -93,6 +93,52 @@ async fn main() -> Result<()> {
         Conversation::join(ticket.trim(), ip).await?
     };
     let start = Instant::now();
+    if args[1] == "profile" {
+        let mode = args[3].as_str();
+        println!("route={:?}", c.route());
+        if matches!(mode, "text" | "mixed") {
+            let body = "x".repeat(MAX_TEXT - 1);
+            let out = format!("0{body}");
+            let ((), Incoming::Text(t)) = tokio::try_join!(c.send_text(&out), c.next())? else {
+                anyhow::bail!("expected text")
+            };
+            ensure!(t == format!("1{body}"));
+        }
+        if !matches!(mode, "idle" | "text") {
+            ensure!(matches!(
+                mode,
+                "file" | "mixed" | "delay" | "reject" | "expire" | "cancel" | "disconnect"
+            ));
+            let Incoming::File(f) = c.next().await? else {
+                anyhow::bail!("expected file")
+            };
+            if mode == "disconnect" {
+                c.close().await;
+                return Ok(());
+            } else if mode == "cancel" {
+                ensure!(
+                    tokio::time::timeout(Duration::from_secs(30), c.next())
+                        .await?
+                        .is_err()
+                );
+                return Ok(());
+            } else if mode == "reject" {
+                f.decline().await?;
+            } else if mode == "expire" {
+                tokio::time::sleep(Duration::from_secs(302)).await;
+            } else {
+                if mode == "delay" {
+                    tokio::time::sleep(Duration::from_secs(35)).await;
+                }
+                let begin = Instant::now();
+                let hash = f.accept(Path::new(&args[4]), |_, _| {}).await?;
+                println!("digest={hash} elapsed={:?}", begin.elapsed());
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(45), c.next()).await?;
+        c.close().await;
+        return Ok(());
+    }
     for body in [
         "你好 🌏\nhttps://example.org",
         "fn main() {\n}\n",

@@ -305,3 +305,59 @@ Mac 的 1 GiB 首轮另有一次失败。桌面报 data read timed out，手机�
 Windows 组手机 PSS 采样约 84–104 MiB，前台 Mac 组手机 PSS 采样约 654–663 MiB，其中 Native Heap 约 544–549 MiB。前台运行还显示了 64 KiB 长消息，需分开分析界面和传输内存。以上为 dumpsys meminfo 离散采样，不代表峰值。Mac 重试进程最大 RSS 20.03 MiB。
 
 另做真实摄像头联测。Windows 桌面版显示二维码，OPPO 手机通过 Trand「扫一扫」进入会话，用户确认文字已收到。此项覆盖 Android 扫 Windows 屏幕，未实测桌面相机或 Mac 屏幕扫码。已移除临时测试包，保留新版主应用。
+
+## 2026-12-20 Android 内存与后台传输回归
+
+OPPO Find X9（Android 17、ARM64）和 Windows 在校园 Wi-Fi 上运行。旧版为 deb7bfd 对应的调试版，新版使用同一 SDK、相同调试配置与 release Rust 库。ADB 启动 AndroidX Test 和交接一次性邀请，文件走局域网 QUIC Direct。旧版基线只改测试驱动和桌面探针。测试不写入个人文档。以下均为单机样本。
+
+### 内存对照
+
+每个场景分别启动三次应用测试。进入聊天后采一次，显示阶段每秒采一次共三次，传文件时约每秒采一次，结束会话 30 秒后另采一次。Android Debug.MemoryInfo 的 totalPss 从 KiB 换算到 MiB。表中各格均为三轮中位数，最高采样不含关闭后读数，不能代表连续观测的绝对峰值。
+
+| 场景 | 旧版最高 PSS | 新版最高 PSS | 旧版关闭后 | 新版关闭后 |
+| --- | ---: | ---: | ---: | ---: |
+| 空会话 | 124.9 | 122.7 | 122.4 | 122.0 |
+| 双向各一条 64 KiB 连续文字 | 638.8 | 124.9 | 640.9 | 124.7 |
+| 手机发送 1 GiB 全零文件 | 135.6 | 142.4 | 127.6 | 141.0 |
+| 上述长消息再发文件 | 656.0 | 152.3 | 649.5 | 146.1 |
+
+混合场景旧版三轮最高采样为 672414、669332、671697 KiB，新版为 155988、157784、153440 KiB，中位数下降 76.8%。新版混合场景关闭后依次为 145.1、151.9、146.1 MiB，没有逐轮增加。单独发送文件的中位数上升约 6.7 MiB。旧版只展示长消息就能复现高占用，分段显示后降至接近空会话。本次未跟踪具体的原生分配栈，也未覆盖在编辑框中手动粘贴超长草稿的开销。
+
+Windows 端从接受请求到校验完成的耗时（秒）如下。每轮接收 1 GiB，均独立校验。旧版用 b3sum，新版用 SHA-256。BLAKE3 为 `94b4ec39d8d42ebda685fbb5429e8ab0086e65245e750142c1eea36a26abc24d`。传输耗时有波动，未控制校园网其他流量。
+
+| 场景 | 旧版三轮 | 新版三轮 | 中位吞吐变化（MiB/s） |
+| --- | --- | --- | --- |
+| 仅文件 | 62.17 / 62.35 / 61.18 | 69.18 / 113.34 / 63.37 | 16.47 → 14.80 |
+| 混合 | 62.32 / 63.41 / 124.11 | 65.41 / 81.01 / 62.30 | 16.15 → 15.65 |
+
+旧版另有一次文件场景在发送前进程被系统终止，未计入成功的三轮。内存对照完成后另修正了 JNI 关闭连接的时序，未在此修正后重复整套内存对照。
+
+### 后台与退出
+
+新版在实际 MainActivity 进入会话，后台用例不设置测试常亮。通过 Activity 生命周期确认界面已停止。验证发送端读取文件、接收端校验后写入 MediaStore 和保存回执。每次发送的全零文件在电脑上再次核对。手机接收的全零文件按块读回对比及检查 EOF。未改变校园网出口或全局省电设置。仅按用户授权为 Trand 开启通知和后台活动权限，后者在锁屏首轮失败后调整。
+
+- Windows 双向 1 GiB。手机 → Windows 62.63 秒（16.35 MiB/s），Windows → 手机 68.85 秒（14.87 MiB/s）。手机接受回传后触发系统返回，界面停止后接收成功。系统记录中可见前台服务、传输通知及局部唤醒锁。此前未授予通知权限时 12 轮内存测试也都完成。
+- 通过 finishAndRemoveTask 从最近任务移除实际界面，确认 Activity 停止、前台服务在运行，手机 → Windows 1 GiB 耗时 69.58 秒（14.72 MiB/s）。独立 SHA-256 一致，任务结束后回到空会话状态、服务停止。未模拟系统强杀。
+- Windows 主动拒收和连接主动关闭两项通过。后者模拟对端消失，未物理切断 Wi-Fi。主动结束会话测试先点「继续传输」，再点「取消传输并退出」。首轮 Android 已退出，Windows 等待关闭超时。将 JNI 会话改为收到取消信号后先停止任务并等待 QUIC 端点关闭，真机复测两端通过。
+- Mac 双向 1 GiB。手机在接收回传文件时切到后台，手机 → Mac 71.72 秒（14.28 MiB/s），Mac → 手机 82.82 秒（12.36 MiB/s）。另用不启动 Activity 的原测试路径重测，手机 → Mac 76.37 秒（13.41 MiB/s），Mac → 手机 77.30 秒（13.25 MiB/s）。均为 Direct，双方 BLAKE3 和独立内容比对通过。无界面测试由 instrumentation 启动，不代表普通应用可从任意后台状态启动服务。
+- 锁屏延迟接收。Windows 在收到请求后等 35 秒才接受。OPPO「智能模式」下，虽然服务和唤醒锁存在，进程各线程仍进入 get_signal，采样中断，连接超时。经用户授权，仅对 Trand 改为「允许后台活动」。手机保持锁屏（Dozing，USB 连接），延迟 35 秒后成功发送 1 GiB，接受后耗时 65.96 秒（15.52 MiB/s），SHA-256 一致。Mac 在相同设置下等待 35 秒再接收，手机 → Mac 1 GiB 耗时 68.22 秒（15.01 MiB/s），BLAKE3 和 cmp 比对通过。以上覆盖普通锁屏，不能推断长时间深度休眠或系统强杀后的行为。
+- 等待接收超时。默认智能模式下，应用退到后台后暂停采样，回到前台才完成清理，测试历时 363.32 秒。开启后台活动后，Windows 不响应文件邀请，手机切到后台，不再手动打开应用。含启动及清理的整轮测试为 307.33 秒，确认等待至少五分钟、没有成功回执、服务已停。ADB 复核无 Trand 活跃通知、局部唤醒锁或传输缓存文件。
+
+- 手机端 Unicode 分段无损拼接及分享草稿清空测试通过。工作区格式检查、Clippy、CLI 帮助与版本检查通过，Rust 测试 23 项通过、2 项忽略。联测结束后移除临时测试包，保留主应用。
+
+### 复测入口
+
+从仓库根目录运行。使用一台已授权的手机，安装同次构建的 app-debug.apk 和 app-debug-androidTest.apk，确保 adb 在 PATH 中。每个用例会启动测试会话并使用自动生成的文件，不应在个人会话进行中启动。以下 PowerShell 7 示例先构建探针，再用 Windows 无线网卡的实际局域网 IPv4 地址运行。结果在 target/android-<随机标识> 中，只记录过滤掉一次性票据后的状态。锁屏用例需单独运行，完成后解锁手机再继续。
+
+```powershell
+cargo build --release --locked -p trand-core --example chat_probe
+android\gradlew.bat -p android :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb install -r -t android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+$ip = (Get-NetIPAddress -InterfaceAlias WLAN -AddressFamily IPv4).IPAddress
+./scripts/bench-android.ps1 -LocalIP $ip -Modes mixed,text,file,idle -Rounds 3
+./scripts/bench-android.ps1 -LocalIP $ip -Modes reject,disconnect -Rounds 1
+./scripts/bench-android.ps1 -LocalIP $ip -Modes expire -Background home -Rounds 1
+./scripts/bench-android.ps1 -LocalIP $ip -Modes file -Background remove -Rounds 1
+./scripts/bench-android.ps1 -LocalIP $ip -Modes delay -Background lock -Rounds 1
+```

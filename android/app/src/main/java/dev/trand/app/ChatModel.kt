@@ -7,8 +7,6 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.*
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,10 +25,30 @@ internal enum class Phase { HOME, WAIT, CHAT }
 internal data class Device(val id:String, val name:String, val platform:String)
 internal data class Item(
     val id: Long, val body: String, val status: String = "",
-    val file: Boolean = false, val offer: Boolean = false, val busy: Boolean = false
+    val file: Boolean = false, val offer: Boolean = false, val busy: Boolean = false,
+    val percent: Int = -1, val bytes: Long = 0
 )
 
-internal class ChatModel(app: Application) : AndroidViewModel(app) {
+internal class ChatModel(private val app: Application) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var exitWhenIdle = false
+    fun activeFiles() = items.filter { it.file && it.busy }
+    val transferring get() = items.any { it.file && it.busy }
+
+    fun taskRemoved() {
+        visible = false
+        if (transferring) exitWhenIdle = true else end()
+    }
+
+    private fun startTransfer() {
+        if (transferring) return
+        try {
+            app.startForegroundService(Intent(app, TransferService::class.java))
+        } catch (_: RuntimeException) {
+            notice = "无法启动后台传输，请保持 Trand 在前台"
+        }
+    }
+
     private val resolver = app.contentResolver
     private val root = File(app.cacheDir, "transfers")
     private val networks = app.getSystemService(ConnectivityManager::class.java)!!
@@ -126,7 +144,7 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
     init {
         check(Bridge.initialize(app) == 1)
         val stale = root.listFiles().orEmpty()
-        viewModelScope.launch(Dispatchers.IO) { stale.forEach { it.deleteRecursively() } }
+        scope.launch(Dispatchers.IO) { stale.forEach { it.deleteRecursively() } }
     }
 
     @Suppress("DEPRECATION")
@@ -159,9 +177,10 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun poll() {
-        session = viewModelScope.launch {
+        session = scope.launch {
             while (isActive) {
                 for (n in 1..24) {
+                    ensureActive()
                     val a = JSONArray(Bridge.poll() ?: break)
                     val id = a.optLong(1)
                     when (a.getString(0)) {
@@ -173,7 +192,7 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
                         }
                         "text" -> append(Item(id, a.getString(2)))
                         "offer" -> append(Item(id, a.getString(2), a.getLong(3).toString() + " 字节", file = true, offer = true))
-                        "progress" -> update(id) { it.copy(status = "传输中 " + a.getInt(2) + "%") }
+                        "progress" -> update(id) { it.copy(status = "传输中 " + a.getInt(2) + "%", percent = a.getInt(2), bytes = a.optLong(3)) }
                         "status" -> finish(id, a.getString(2))
                         "save" -> save(id)
                         "end" -> {
@@ -207,8 +226,9 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
         update(id) { it.copy(status = status, busy = false, offer = false) }
         outputs.remove(id)
         staging.remove(id)?.let { file ->
-            viewModelScope.launch(Dispatchers.IO) { file.parentFile?.deleteRecursively() }
+            scope.launch(Dispatchers.IO) { file.parentFile?.deleteRecursively() }
         }
+        if (exitWhenIdle && !transferring) end()
     }
 
     fun send() {
@@ -237,8 +257,9 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
         val owner = session ?: return
         val id = ++serial
         val dir = File(root, UUID.randomUUID().toString())
+        startTransfer()
         append(Item(id, "文件", "读取中", file = true, busy = true))
-        viewModelScope.launch(owner) {
+        scope.launch(owner) {
             try {
                 val file = withContext(Dispatchers.IO) {
                     val raw = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -285,6 +306,7 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
         }
         val dir = File(root, UUID.randomUUID().toString())
         val file = File(dir, "verified")
+        startTransfer()
         outputs[id] = uri
         staging[id] = file
         update(id) { it.copy(offer = false, busy = true, status = "接收中") }
@@ -295,8 +317,8 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
         val file = staging[id] ?: return
         val uri = outputs[id] ?: return
         val owner = session ?: return
-        update(id) { it.copy(status = "正在保存") }
-        viewModelScope.launch(owner) {
+        update(id) { it.copy(status = "正在保存", percent = -1) }
+        scope.launch(owner) {
             val success = try {
                 withContext(Dispatchers.IO) {
                     file.inputStream().use { input ->
@@ -318,7 +340,9 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
         phase = Phase.HOME
         items.clear()
         outputs.clear()
-        staging.values.forEach { it.parentFile?.deleteRecursively() }
+        val stale = staging.values.toList()
+        scope.launch(Dispatchers.IO) { stale.forEach { it.parentFile?.deleteRecursively() } }
+        exitWhenIdle = false
         staging.clear()
         draft = ""
         invitation = ""
@@ -330,5 +354,5 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
         if (visible) discover()
     }
 
-    override fun onCleared() { visible = false; end() }
+
 }

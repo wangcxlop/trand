@@ -1,6 +1,6 @@
 package dev.trand.app
 
-import android.app.Application
+import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Intent
 import android.os.Bundle
@@ -16,8 +16,9 @@ import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
 import com.journeyapps.barcodescanner.BarcodeEncoder
 
-/** Opt in with -e peer true and connect chat_probe join using the status ticket.
- * Use a 4096-byte zero fixture on the desktop. Never log raw instrumentation output.
+/** Opt in with -e peer true and pass the private status ticket to chat_probe on stdin.
+ * Profiles idle/text/file/mixed use chat_probe profile IP PROFILE NEW_DESTINATION.
+ * Use -e large true for 1 GiB. Never log raw instrumentation output.
  */
 @RunWith(AndroidJUnit4::class)
 class PeerTest {
@@ -36,7 +37,7 @@ class PeerTest {
 
     @Test fun shareAndClear() {
         main {
-            val m = ChatModel(runner.targetContext.applicationContext as Application)
+            val m = (runner.targetContext.applicationContext as TrandApp).chat
             m.share(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "你好\n🦀"))
             check(m.draft == "你好\n🦀")
             m.end()
@@ -46,10 +47,27 @@ class PeerTest {
 
     private val large = InstrumentationRegistry.getArguments().getString("large") == "true"
 
+    @Test fun messageChunksPreserveUnicode() {
+        val body = "x".repeat(511) + "🌏\n" + "文字".repeat(4000)
+        val parts = messageParts(body)
+        check(parts.all { it.length <= 512 && !it.last().isHighSurrogate() })
+        check(parts.joinToString("") == body)
+    }
+
     @Test fun desktopRoundTrip() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("peer") == "true")
         assumeTrue(android.os.Build.VERSION.SDK_INT >= 29)
-        val app = runner.targetContext.applicationContext as Application
+        val app = runner.targetContext.applicationContext as TrandApp
+        val args = InstrumentationRegistry.getArguments()
+        val profile = args.getString("profile")
+        val background = args.getString("background")
+        fun sample(stage: String) {
+            val info = android.os.Debug.MemoryInfo()
+            android.os.Debug.getMemoryInfo(info)
+            runner.sendStatus(3, Bundle().apply {
+                putString("sample", "$stage pss=" + info.totalPss + " native=" + info.nativePss)
+            })
+        }
         val resolver = app.contentResolver
         fun document() = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
             ContentValues().apply {
@@ -61,19 +79,23 @@ class PeerTest {
         val data = ByteArray(if (large) 1024 * 1024 else 4096)
         val blocks = if (large) 1024 else 1
         val nearby = InstrumentationRegistry.getArguments().getString("nearby") == "true"
-        lateinit var m: ChatModel
+        val m = app.chat
+        @Suppress("DEPRECATION")
+        fun foregroundService(): Boolean =
+            app.getSystemService(ActivityManager::class.java)!!.getRunningServices(100)
+                .any { it.service.className == TransferService::class.java.name && it.foreground }
         var initialized = false
         try {
             checkNotNull(resolver.openOutputStream(source)).use { out -> repeat(blocks) { out.write(data) } }
-            val activity = if (nearby) runner.startActivitySync(
+            val activity = if (nearby || profile != null) runner.startActivitySync(
                 Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ) as MainActivity else null
             main {
-                m = if (activity != null) {
-                    activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    androidx.lifecycle.ViewModelProvider(activity)[ChatModel::class.java]
-                } else ChatModel(app).also { it.start(true) }
+                if (activity != null) {
+                    if (background == null) activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
                 initialized = true
+                if (!nearby) m.start(true)
             }
             if (nearby) {
                 await { m.nickname.isNotEmpty() }
@@ -96,6 +118,69 @@ class PeerTest {
                 main { m.pair("confirm", true) }
             }
             await { m.phase == Phase.CHAT }
+            if (profile != null && profile != "duplex") {
+                Thread.sleep(1200)
+                sample("chat")
+                if (profile in listOf("mixed", "text")) {
+                    val body = "x".repeat(65535)
+                    main { m.draft = "1" + body; m.send() }
+                    await { m.items.any { it.body == "1" + body && it.status == "已送达" } &&
+                        m.items.any { it.body == "0" + body } }
+                }
+                repeat(3) { Thread.sleep(1000); sample("display") }
+                if (profile !in listOf("idle", "text")) {
+                    main { m.sendFile(source) }
+                    if (background != null) {
+                        runner.sendStatus(4, Bundle().apply { putString("action", background) })
+                        if (background == "remove") main { activity!!.finishAndRemoveTask() }
+                        await { !activity!!.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) }
+                        runner.sendStatus(5, Bundle().apply { putString("state", "stopped") })
+                    }
+                    val until = SystemClock.elapsedRealtime() + 420000
+                    val started = SystemClock.elapsedRealtime()
+                    var protected = false
+                    while (true) {
+                        var status = ""
+                        var home = false
+                        main {
+                            home = m.phase == Phase.HOME
+                            status = m.items.lastOrNull()?.status.orEmpty()
+                        }
+                        if (home && (background == "remove" || profile == "disconnect" || profile == "cancel")) break
+                        check(!home) { "Disconnected" }
+                        if (!protected && foregroundService()) {
+                            protected = true
+                            runner.sendStatus(6, Bundle().apply { putString("service", "foreground") })
+                        }
+                        sample("file")
+                        if (profile == "reject" && status == "对方已拒绝") break
+                        if (profile == "expire" && status == "发送失败或超时") {
+                            check(SystemClock.elapsedRealtime() - started >= 300000)
+                            break
+                        }
+                        if (status == "对方已保存") {
+                            check(profile !in listOf("reject", "expire", "disconnect", "cancel"))
+                            break
+                        }
+                        check(status !in listOf("发送失败或超时", "文件读取失败", "对方已拒绝")) { status }
+                        check(SystemClock.elapsedRealtime() < until) { "Timed out at $status" }
+                        Thread.sleep(1000)
+                    }
+                    if (large || profile == "expire") check(protected) { "No foreground service observed" }
+                    Thread.sleep(1500)
+                    check(!foregroundService()) { "Foreground service still running" }
+                    main {
+                        check(!m.transferring)
+                        if (background == "remove") check(m.phase == Phase.HOME && m.items.isEmpty())
+                    }
+                }
+                main { m.end() }
+                if (background == null && profile in listOf("idle", "text", "file", "mixed")) {
+                    Thread.sleep(30000)
+                    sample("closed")
+                }
+                return
+            }
             for (body in listOf("你好 🌏\nhttps://example.org", "fn main() {\n}\n", "x".repeat(65535))) {
                 main { m.draft = "1" + body; m.send() }
                 await { m.items.any { it.body == "1" + body && it.status == "已送达" } &&
@@ -110,6 +195,11 @@ class PeerTest {
                 m.items.any { it.offer } && m.items.any { it.status == "对方已保存" }
             }
             main { m.respond(m.items.first { it.offer }.id, output) }
+            if (background != null && activity != null) {
+                runner.sendStatus(4, Bundle().apply { putString("action", background) })
+                await { !activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) }
+                runner.sendStatus(5, Bundle().apply { putString("state", "stopped") })
+            }
             await { m.phase == Phase.HOME }
             main { check(m.items.isEmpty() && m.draft.isEmpty() && m.sharedFile == null) }
             if (nearby) {

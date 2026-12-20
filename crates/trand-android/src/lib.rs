@@ -14,7 +14,7 @@ use std::{
 use tokio::{
     runtime::Runtime,
     sync::{mpsc, oneshot},
-    task::{JoinHandle, JoinSet},
+    task::JoinSet,
 };
 use trand_core::chat::{Conversation, Incoming};
 use trand_core::nearby;
@@ -92,12 +92,6 @@ pub extern "system" fn Java_dev_trand_app_Bridge_initialize(
 struct Session {
     input: mpsc::Sender<Value>,
     events: mpsc::Receiver<Value>,
-    task: JoinHandle<()>,
-}
-impl Drop for Session {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -120,15 +114,11 @@ pub extern "system" fn Java_dev_trand_app_Bridge_command(
         Some("start" | "near") => {
             let (input, rx) = mpsc::channel(32);
             let (tx, events) = mpsc::channel(64);
-            let task = RUNTIME.spawn(async move {
+            RUNTIME.spawn(async move {
                 let _ = session(msg, rx, &tx).await;
                 let _ = tx.send(json!(["end"])).await;
             });
-            *active = Some(Session {
-                input,
-                events,
-                task,
-            });
+            *active = Some(Session { input, events });
         }
         _ => {
             return i32::from(
@@ -158,7 +148,7 @@ fn progress(id: i64, events: &mpsc::Sender<Value>) -> impl FnMut(u64, u64) + '_ 
         let percent = done.saturating_mul(100) / total.max(1);
         if percent > last {
             last = percent;
-            let _ = events.try_send(json!(["progress", id, percent]));
+            let _ = events.try_send(json!(["progress", id, percent, done]));
         }
     }
 }
@@ -168,6 +158,26 @@ async fn session(
     mut rx: mpsc::Receiver<Value>,
     tx: &mpsc::Sender<Value>,
 ) -> anyhow::Result<()> {
+    // Replacing ACTIVE drops the event receiver. Stop pending work immediately,
+    // but let the endpoint flush CONNECTION_CLOSE before releasing its socket.
+    let c = tokio::select! {
+        _ = tx.closed() => return Ok(()),
+        result = connect(start, &mut rx, tx) => Arc::new(result?),
+    };
+    let result = tokio::select! {
+        biased;
+        _ = tx.closed() => Ok(()),
+        result = connected(c.clone(), rx, tx) => result,
+    };
+    c.close().await;
+    result
+}
+
+async fn connect(
+    start: Value,
+    rx: &mut mpsc::Receiver<Value>,
+    tx: &mpsc::Sender<Value>,
+) -> anyhow::Result<Conversation> {
     let ip = start["ip"].as_str().and_then(|s| s.parse().ok());
     let ticket = start["data"].as_str().unwrap_or_default();
     let c = if start["op"] == "near" {
@@ -195,8 +205,14 @@ async fn session(
     } else {
         Conversation::join(ticket, ip).await?
     };
-    drop(start);
-    let c = Arc::new(c);
+    Ok(c)
+}
+
+async fn connected(
+    c: Arc<Conversation>,
+    mut rx: mpsc::Receiver<Value>,
+    tx: &mpsc::Sender<Value>,
+) -> anyhow::Result<()> {
     tx.send(json!(["connected"])).await?;
     let mut tasks = JoinSet::new();
     let mut offers = HashMap::new();
@@ -276,6 +292,29 @@ async fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ending_android_session_closes_idle_peer_promptly() {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (_cmd, rx) = mpsc::channel(8);
+            let (tx, mut events) = mpsc::channel(8);
+            let worker =
+                tokio::spawn(async move { session(json!({"ip":"127.0.0.1"}), rx, &tx).await });
+            let invite = events.recv().await.unwrap();
+            let peer = Conversation::join(
+                invite[1].as_str().unwrap(),
+                Some(std::net::Ipv4Addr::LOCALHOST.into()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(events.recv().await.unwrap(), json!(["connected"]));
+            drop(events);
+            assert!(peer.next().await.is_err());
+            worker.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn bridge_exchanges_unicode_and_acknowledges_before_disconnect() {

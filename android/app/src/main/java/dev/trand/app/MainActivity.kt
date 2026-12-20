@@ -10,7 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,7 +37,12 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : ComponentActivity() {
-    private val model by viewModels<ChatModel>()
+    private val model get() = (application as TrandApp).chat
+
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) model.taskRemoved()
+        super.onDestroy()
+    }
 
     override fun onStart() { super.onStart(); model.visible(true) }
     override fun onStop() { model.visible(false); super.onStop() }
@@ -78,8 +83,27 @@ private fun Trand(m: ChatModel) {
         m.saving?.let { m.respond(it, uri) }
         m.saving = null
     }
-    BackHandler(m.phase != Phase.HOME) { m.end() }
+    val activity = LocalContext.current as MainActivity
+    var confirmEnd by remember(m.phase, m.transferring) { mutableStateOf(false) }
+    var notificationsAllowed by remember {
+        mutableStateOf(activity.getSystemService(android.app.NotificationManager::class.java)!!.areNotificationsEnabled())
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationsAllowed = it
+    }
+    BackHandler(m.phase != Phase.HOME) {
+        if (m.transferring) activity.moveTaskToBack(true) else m.end()
+    }
     MaterialTheme(colorScheme = lightColorScheme(primary = teal, onSurface = ink, surface = Color.White)) {
+        if (confirmEnd) {
+            AlertDialog(
+                onDismissRequest = { confirmEnd = false },
+                title = { Text("仍有文件未传完") },
+                text = { Text("取消后，未完成的文件需要重新发送。退出会清空本次聊天。") },
+                confirmButton = { TextButton({ confirmEnd = false }) { Text("继续传输") } },
+                dismissButton = { TextButton({ confirmEnd = false; m.end() }) { Text("取消传输并退出") } }
+            )
+        }
         Column(Modifier.fillMaxSize().background(Color(0xfff2f6f9)).safeDrawingPadding().imePadding().padding(18.dp)) {
             Row(full, verticalAlignment = Alignment.CenterVertically) {
                 Surface(shape = RoundedCornerShape(12.dp), color = teal) {
@@ -87,7 +111,7 @@ private fun Trand(m: ChatModel) {
                 }
                 Text("Trand", Modifier.padding(start = 10.dp).weight(1f), color = ink, fontSize = 25.sp, fontWeight = FontWeight.Bold)
                 if (m.phase == Phase.HOME) Text("局域网直连", color = teal)
-                else TextButton({ m.end() }) { Text("结束会话") }
+                else TextButton({ if (m.transferring) confirmEnd = true else m.end() }) { Text("结束会话") }
             }
             Spacer(Modifier.height(14.dp))
             if (m.notice.isNotEmpty()) Text(m.notice, color = teal)
@@ -137,6 +161,11 @@ private fun Trand(m: ChatModel) {
                 }
                 Phase.CHAT -> {
                     Text("已连接 · 加密直连 · 结束后清空", color = teal, fontSize = 13.sp)
+                    if (!notificationsAllowed && android.os.Build.VERSION.SDK_INT >= 33) {
+                        TextButton({ permission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }) {
+                            Text("开启通知，在后台查看传输进度")
+                        }
+                    }
                     val list = rememberLazyListState()
                     LaunchedEffect(m.items.lastOrNull()?.id) {
                         if (m.items.isNotEmpty()) list.scrollToItem(m.items.lastIndex)
@@ -152,7 +181,7 @@ private fun Trand(m: ChatModel) {
                             }
                         }
                     }
-                    val valid = m.draft.toByteArray().size <= 65536
+                    val valid = remember(m.draft) { m.draft.toByteArray().size <= 65536 }
                     OutlinedTextField(m.draft, { m.draft = it }, full,
                         placeholder = { Text("输入文字") }, maxLines = 4, isError = !valid,
                         shape = RoundedCornerShape(16.dp))
@@ -233,7 +262,7 @@ private fun Message(item: Item, copy: (String) -> Unit, decline: () -> Unit, acc
         Surface(Modifier.fillMaxWidth(.86f), shape = RoundedCornerShape(16.dp), color = if (mine) mint else Color.White) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
                 if (item.file) Text("文件", color = teal, fontSize = 12.sp)
-                Text(item.body)
+                MessageBody(item.body)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(item.status, Modifier.weight(1f), fontSize = 12.sp, color = muted)
                     if (!item.file) TextButton({ copy(item.body) }) { Text("复制") }
@@ -244,5 +273,40 @@ private fun Message(item: Item, copy: (String) -> Unit, decline: () -> Unit, acc
                 }
             }
         }
+    }
+}
+
+// Avoid shaping an entire 64 KiB unbroken string, even when reading the full message.
+internal fun messageParts(text: String): List<String> = buildList {
+    var offset = 0
+    while (offset < text.length) {
+        var next = minOf(offset + 512, text.length)
+        if (next < text.length && text[next - 1].isHighSurrogate()) next--
+        add(text.substring(offset, next))
+        offset = next
+    }
+}
+
+@Composable
+private fun MessageBody(body: String) {
+    if (body.length <= 512) {
+        Text(body)
+        return
+    }
+    val parts = remember(body) { messageParts(body) }
+    var expanded by remember(body) { mutableStateOf(false) }
+    Text(parts.first(), maxLines = 5, overflow = TextOverflow.Ellipsis)
+    TextButton({ expanded = true }) { Text("查看全文") }
+    if (expanded) {
+        AlertDialog(
+            onDismissRequest = { expanded = false },
+            title = { Text("消息全文") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 440.dp)) {
+                    items(parts) { Text(it) }
+                }
+            },
+            confirmButton = { TextButton({ expanded = false }) { Text("关闭") } }
+        )
     }
 }
