@@ -87,6 +87,7 @@ class PeerTest {
         var initialized = false
         try {
             checkNotNull(resolver.openOutputStream(source)).use { out -> repeat(blocks) { out.write(data) } }
+            if (profile=="batch") checkNotNull(resolver.openOutputStream(output)).use { it.write(ByteArray(4096)) }
             val activity = if (nearby || profile != null) runner.startActivitySync(
                 Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ) as MainActivity else null
@@ -118,6 +119,64 @@ class PeerTest {
                 main { m.pair("confirm", true) }
             }
             await { m.phase == Phase.CHAT }
+            if (profile == "batch") {
+                val received = java.util.concurrent.CopyOnWriteArrayList<android.net.Uri>()
+                val original = m.storage.createDocument
+                try {
+                    main {
+                        m.storage.createDocument = { _,_ -> document().also { received.add(it) } }
+                    }
+                    Thread.sleep(1200)
+                    main {
+                        val files = arrayListOf(source)
+                        repeat(22) { files.add(output) }
+                        m.share(Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM,files))
+                        check(m.sharedFiles.size==23)
+                        m.sendFiles(m.sharedFiles)
+                        m.sharedFiles=emptyList()
+                    }
+                    await {
+                        check(m.phase==Phase.CHAT)
+                        m.items.any { it.offer && it.batch != null } &&
+                            m.items.any { it.batch!=null && it.status.startsWith("已保存 20 ·") }
+                    }
+                    sample("sent")
+                    main {
+                        val key=checkNotNull(m.items.first { it.offer }.batch)
+                        m.pendingTree = key to (0 until 20).toList()
+                        m.tree(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+                    }
+                    await {
+                        check(m.phase==Phase.CHAT)
+                        m.items.count { it.batch!=null && it.status.startsWith("已保存 20 ·") }==2
+                    }
+                    sample("received")
+                    check(received.size==20)
+                    val zero=ByteArray(256*1024)
+                    val lengths=received.map { uri ->
+                        var length=0L
+                        checkNotNull(resolver.openInputStream(uri)).use { input ->
+                            val buf=ByteArray(256*1024)
+                            while (true) {
+                                val n=input.read(buf)
+                                if(n<0) break
+                                check(buf.contentEquals(zero))
+                                length+=n
+                            }
+                        }
+                        length
+                    }
+                    check(lengths.sorted()==List(19){4096L}+data.size.toLong()*blocks)
+                    await { check(m.phase==Phase.CHAT);m.items.any { it.body=="done" } }
+                    main { m.draft="verified";m.send() }
+                    await { m.items.any { it.body=="verified" && it.status=="已送达" } }
+                    Thread.sleep(400)
+                    return
+                } finally {
+                    main { m.storage.createDocument = original }
+                    received.forEach { resolver.delete(it,null,null) }
+                }
+            }
             if (profile != null && profile != "duplex") {
                 Thread.sleep(1200)
                 sample("chat")

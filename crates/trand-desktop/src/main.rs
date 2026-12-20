@@ -221,7 +221,163 @@ impl eframe::App for App {
     }
 }
 
+fn batch_panel(ui: &mut Ui, room: &mut Room) {
+    use trand_core::batch::Command;
+    if !room.warning.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(Color::DARK_RED, &room.warning);
+            if ui.small_button("关闭").clicked() {
+                room.warning.clear()
+            }
+        });
+    }
+    let active: Vec<_> = room
+        .cards
+        .values()
+        .filter(|c| c.view.busy || c.view.offer)
+        .collect();
+    if let Some(first) = active.first() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(format!("任务 {}  ›", active.len())).clicked() {
+                room.panel = Some(first.view.id);
+            }
+            hint(ui, &first.view.summary);
+        });
+    }
+    let Some(id) = room.panel else { return };
+    let mut cmd = None;
+    let mut folder = None;
+    egui::SidePanel::right("batch_panel")
+        .default_width(280.)
+        .min_width(205.)
+        .max_width(ui.available_width() * 0.49)
+        .show_inside(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("传输任务");
+                if ui.button("收起").clicked() {
+                    room.panel = None
+                }
+            });
+            egui::ScrollArea::horizontal()
+                .id_salt("tabs")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for card in room.cards.values() {
+                            let v = &card.view;
+                            if ui
+                                .selectable_label(
+                                    v.id == id,
+                                    format!(
+                                        "{} {} 项 · {}",
+                                        if v.mine { "发送" } else { "接收" },
+                                        v.rows.len(),
+                                        v.rows[0].name.chars().take(9).collect::<String>()
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                room.panel = Some(v.id)
+                            }
+                        }
+                    });
+                });
+            let Some(card) = room.cards.get_mut(&id) else {
+                return;
+            };
+            let v = &card.view;
+            ui.label(&v.summary);
+            if v.offer {
+                ui.horizontal_wrapped(|ui| {
+                    let mut all = card.selected.iter().all(|x| *x);
+                    if ui.checkbox(&mut all, "全选").changed() {
+                        card.selected.fill(all)
+                    }
+                    let indices = card
+                        .selected
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, on)| on.then_some(i))
+                        .collect::<Vec<_>>();
+                    if ui
+                        .add_enabled(
+                            !room.picking && !indices.is_empty(),
+                            egui::Button::new(format!("接收 {} 项…", indices.len())),
+                        )
+                        .clicked()
+                    {
+                        folder = Some(indices)
+                    }
+                    if ui.button("拒绝").clicked() {
+                        cmd = Some(Command::Cancel(id, None))
+                    }
+                });
+            } else if v.busy {
+                if room.confirm == Some(id) {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("确认取消未完成项").clicked() {
+                            cmd = Some(Command::Cancel(id, None));
+                            room.confirm = None
+                        }
+                        if ui.button("继续传输").clicked() {
+                            room.confirm = None
+                        }
+                    });
+                } else if ui.button("取消全部").clicked() {
+                    room.confirm = Some(id)
+                }
+            } else if v.retry && ui.button("重试失败项").clicked() {
+                cmd = Some(Command::Retry(id))
+            }
+            ui.separator();
+            egui::ScrollArea::vertical().id_salt(id).show(ui, |ui| {
+                for (i, t) in v.rows.iter().enumerate() {
+                    ui.push_id(i, |ui| {
+                        if v.offer {
+                            ui.checkbox(&mut card.selected[i], &t.name);
+                        } else {
+                            ui.label(&t.name);
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            hint(ui, &t.state);
+                            hint(
+                                ui,
+                                &t.size
+                                    .map(|n| {
+                                        format!(
+                                            "{} / {} KiB",
+                                            t.done.div_ceil(1024),
+                                            n.div_ceil(1024)
+                                        )
+                                    })
+                                    .unwrap_or_else(|| "大小未知".into()),
+                            );
+                            if t.cancel && ui.small_button("取消").clicked() {
+                                cmd = Some(Command::Cancel(id, Some(i)))
+                            }
+                        });
+                        if let Some(total) = t.size
+                            && total > 0
+                            && t.cancel
+                        {
+                            ui.add(
+                                egui::ProgressBar::new(t.done as f32 / total as f32)
+                                    .show_percentage(),
+                            );
+                        }
+                        ui.separator();
+                    });
+                }
+            });
+        });
+    if let Some(indices) = folder {
+        room.folder(id, indices)
+    }
+    if let Some(c) = cmd {
+        room.batch_command(c)
+    }
+}
 fn conversation(ui: &mut Ui, room: &mut Room) -> bool {
+    batch_panel(ui, room);
     let mut copied = false;
     let mut response = None;
     let width = ui.available_width();
@@ -259,6 +415,26 @@ fn conversation(ui: &mut Ui, room: &mut Room) -> bool {
                                     );
                                 }
                                 ui.add(egui::Label::new(&row.text).wrap().selectable(true));
+                                if let Some(id) = row.batch
+                                    && let Some(card) = room.cards.get(&id)
+                                {
+                                    ui.label(&card.view.summary);
+                                    if card.view.busy && card.view.percent >= 0 {
+                                        ui.add(egui::ProgressBar::new(
+                                            card.view.percent as f32 / 100.,
+                                        ));
+                                    }
+                                    if ui
+                                        .button(if card.view.offer {
+                                            "选择接收文件"
+                                        } else {
+                                            "查看详情"
+                                        })
+                                        .clicked()
+                                    {
+                                        room.panel = Some(id)
+                                    }
+                                }
                                 ui.horizontal_wrapped(|ui| {
                                     hint(ui, if row.mine { "我" } else { "对方" });
                                     if let Some(p) = row.progress() {

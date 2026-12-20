@@ -1,4 +1,5 @@
 //! Ticket-authenticated LAN file transfers and temporary conversations.
+pub mod batch;
 pub mod chat;
 mod endpoint;
 pub mod nearby;

@@ -160,6 +160,7 @@ async fn session(
 ) -> anyhow::Result<()> {
     // Replacing ACTIVE drops the event receiver. Stop pending work immediately,
     // but let the endpoint flush CONNECTION_CLOSE before releasing its socket.
+    let cache = start["cache"].as_str().map(std::path::PathBuf::from);
     let c = tokio::select! {
         _ = tx.closed() => return Ok(()),
         result = connect(start, &mut rx, tx) => Arc::new(result?),
@@ -167,7 +168,7 @@ async fn session(
     let result = tokio::select! {
         biased;
         _ = tx.closed() => Ok(()),
-        result = connected(c.clone(), rx, tx) => result,
+        result = connected(c.clone(), rx, tx,cache) => result,
     };
     c.close().await;
     result
@@ -212,9 +213,11 @@ async fn connected(
     c: Arc<Conversation>,
     mut rx: mpsc::Receiver<Value>,
     tx: &mpsc::Sender<Value>,
+    cache: Option<std::path::PathBuf>,
 ) -> anyhow::Result<()> {
     tx.send(json!(["connected"])).await?;
     let mut tasks = JoinSet::new();
+    let mut batch = cache.map(|path| trand_core::batch::Queue::start(&c, Some(path)));
     let mut offers = HashMap::new();
     let mut saves: HashMap<i64, oneshot::Sender<bool>> = HashMap::new();
     let mut serial = 0i64;
@@ -224,6 +227,9 @@ async fn connected(
     let mut next = Box::pin(c.next());
     loop {
         tokio::select! {
+            Some(event)=async{match batch.as_mut(){Some(q)=>q.events.recv().await,None=>std::future::pending().await}}=>{
+                tx.send(json!(["batch",event])).await?;
+            }
             result=&mut next=>{
                 next=Box::pin(c.next());
                 serial-=1;
@@ -251,6 +257,11 @@ async fn connected(
                 let tx=tx.clone();
                 let peer=c.clone();
                 match cmd["op"].as_str(){
+                    Some("batch")=>{
+                        if let Some(q)=batch.as_ref()&&let Ok(command)=serde_json::from_str(&data){
+                            if q.input.try_send(command).is_err(){tx.send(json!(["batch",{"Notice":"队列暂不可用"}])).await?;}
+                        }else{tx.send(json!(["batch",{"Notice":"批量参数无效"}])).await?;}
+                    }
                     Some("text")=>{tasks.spawn(async move{
                         let status=if peer.send_text(&data).await.is_ok(){"已送达"}else{"未确认"};
                         let _=tx.send(json!(["status",id,status])).await;

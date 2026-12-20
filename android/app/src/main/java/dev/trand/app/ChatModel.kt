@@ -26,7 +26,7 @@ internal data class Device(val id:String, val name:String, val platform:String)
 internal data class Item(
     val id: Long, val body: String, val status: String = "",
     val file: Boolean = false, val offer: Boolean = false, val busy: Boolean = false,
-    val percent: Int = -1, val bytes: Long = 0
+    val percent: Int = -1, val bytes: Long = 0, val batch:Long? = null
 )
 
 internal class ChatModel(private val app: Application) {
@@ -62,6 +62,72 @@ internal class ChatModel(private val app: Application) {
     var invitation by mutableStateOf("")
     var draft by mutableStateOf("")
     var notice by mutableStateOf("")
+
+    val batches = mutableStateMapOf<Long, JSONObject>()
+    var panel by mutableStateOf<Long?>(null)
+    var pendingTree: Pair<Long,List<Int>>? = null
+    private val ids = mutableMapOf<Long, Long>()
+    internal val storage = BatchStorage(resolver, root)
+    fun batch(op:String, value:Any):Boolean {
+        val sent = command("batch",data = JSONObject().put(op,value).toString())
+        if (!sent) notice = "队列忙，请重试"
+        return sent
+    }
+
+    fun sendFiles(uris:List<Uri>) {
+        if (uris.isEmpty() || phase != Phase.CHAT) return
+        if (uris.size == 1) { sendFile(uris.first()); return }
+        if (uris.size > 1024) { notice = "每批最多 1024 个文件"; return }
+        val owner = session ?: return
+        scope.launch(owner) {
+            try {
+                notice = "正在读取文件清单…"
+                val files = withContext(Dispatchers.IO) {
+                    JSONArray().apply { uris.forEach { put(storage.source(it)) } }
+                }
+                notice = ""
+                batch("Send",files)
+            } catch (e: CancellationException) { throw e }
+              catch (_: Exception) { notice = "无法读取文件清单" }
+        }
+    }
+
+    fun tree(uri: Uri?) {
+        val (id,indices) = pendingTree ?: return
+        pendingTree = null
+        if (uri != null && batches[id]?.optBoolean("offer")==true) {
+            batch("Accept",JSONArray().put(id).put(JSONArray(indices)).put(uri.toString()))
+        }
+    }
+
+    private fun batchEvent(event:JSONObject) {
+        when {
+            event.has("Notice") -> notice = event.getString("Notice")
+            event.has("View") -> {
+                val view = event.getJSONObject("View")
+                val key = view.getLong("id")
+                val mine = view.getBoolean("mine")
+                val id = ids.getOrPut(key) { if (mine) ++serial else -(Long.MAX_VALUE - ++serial) }
+                val busy = view.getBoolean("busy")
+                val title = (if (mine) "发送" else "接收") + " · " + view.getJSONArray("rows").length() + " 个文件"
+                val item = Item(id,title,view.getString("summary"),file=true,busy=busy,
+                    offer=view.getBoolean("offer"),percent=view.getInt("percent"),batch=key)
+                if (busy) startTransfer()
+                if (items.none { it.id==id }) append(item) else update(id) { item }
+                batches[key]=view
+                if (exitWhenIdle && !transferring) end()
+            }
+            event.has("Release") -> storage.release(event.getLong("Release"))
+            else -> {
+                val owner = session ?: return
+                storage.request(event, CoroutineScope(owner+Dispatchers.Main.immediate)) { ticket, result ->
+                    batch("Io",JSONArray().put(ticket).put(result ?: JSONObject.NULL))
+                }
+            }
+        }
+    }
+
+    var sharedFiles by mutableStateOf(emptyList<Uri>())
     var sharedFile by mutableStateOf<Uri?>(null)
     var saving: Long? by mutableStateOf(null)
     var picking by mutableStateOf(false)
@@ -158,7 +224,7 @@ internal class ChatModel(private val app: Application) {
 
     private fun command(op: String, id: Long = 0, data: String = ""): Boolean {
         val obj = JSONObject().put("op", op).put("id", id).put("data", data)
-        if (op == "start" || op == "near") obj.put("ip", wifiAddress())
+        if (op == "start" || op == "near") { root.mkdirs(); obj.put("ip", wifiAddress()).put("cache",root.path) }
         return Bridge.command(obj.toString()) == 1
     }
 
@@ -184,6 +250,7 @@ internal class ChatModel(private val app: Application) {
                     val a = JSONArray(Bridge.poll() ?: break)
                     val id = a.optLong(1)
                     when (a.getString(0)) {
+                        "batch" -> batchEvent(a.getJSONObject(1))
                         "near" -> state(a.getJSONObject(1))
                         "invite" -> invitation = a.getString(1)
                         "connected" -> {
@@ -212,7 +279,7 @@ internal class ChatModel(private val app: Application) {
     private fun append(item: Item) {
         if (items.size >= 200) {
             val i = items.indexOfFirst { !it.busy && !it.offer }
-            if (i >= 0) items.removeAt(i)
+            if (i >= 0) items.removeAt(i).batch?.let { batches.remove(it); ids.remove(it) }
         }
         items.add(item)
     }
@@ -242,7 +309,13 @@ internal class ChatModel(private val app: Application) {
 
     @Suppress("DEPRECATION")
     fun share(intent: Intent) {
+        if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            sharedFile = null
+            sharedFiles = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty().filter { it.scheme=="content" }
+            return
+        }
         if (intent.action != Intent.ACTION_SEND) return
+        sharedFiles = emptyList()
         val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         when {
@@ -338,6 +411,12 @@ internal class ChatModel(private val app: Application) {
         peer = ""
         waiting = ""
         phase = Phase.HOME
+        storage.clear()
+        panel = null
+        pendingTree = null
+        batches.clear()
+        ids.clear()
+        sharedFiles = emptyList()
         items.clear()
         outputs.clear()
         val stale = staging.values.toList()

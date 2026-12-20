@@ -75,8 +75,8 @@ private fun Trand(m: ChatModel) {
         result.contents?.let { m.pair("scan", it) }
             ?: run { m.notice = "未完成扫描，可点选设备或粘贴邀请" }
     }
-    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        if (m.picking) m.sendFile(it)
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        if (m.picking) m.sendFiles(it)
         m.picking = false
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -115,7 +115,16 @@ private fun Trand(m: ChatModel) {
             }
             Spacer(Modifier.height(14.dp))
             if (m.notice.isNotEmpty()) Text(m.notice, color = teal)
-            if (m.sharedFile != null) {
+            if (m.sharedFiles.isNotEmpty()) {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Text("待分享 " + m.sharedFiles.size + " 个文件",Modifier.weight(1f))
+                    TextButton({ m.sharedFiles = emptyList() }) { Text("取消") }
+                    if (m.phase == Phase.CHAT) Button({
+                        m.sendFiles(m.sharedFiles)
+                        m.sharedFiles = emptyList()
+                    }) { Text("发送文件") }
+                }
+            } else if (m.sharedFile != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("待分享的文件", Modifier.weight(1f))
                     TextButton({ m.sharedFile = null }) { Text("取消") }
@@ -166,6 +175,7 @@ private fun Trand(m: ChatModel) {
                             Text("开启通知，在后台查看传输进度")
                         }
                     }
+                    BatchPanel(m)
                     val list = rememberLazyListState()
                     LaunchedEffect(m.items.lastOrNull()?.id) {
                         if (m.items.isNotEmpty()) list.scrollToItem(m.items.lastIndex)
@@ -173,7 +183,17 @@ private fun Trand(m: ChatModel) {
                     LazyColumn(full.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(vertical = 16.dp)) {
                         items(m.items, key = { it.id }) { item ->
-                            Message(item, copy, { m.respond(item.id, null) }) {
+                            if (item.batch != null) {
+                                Card(onClick={m.panel=item.batch},modifier=full) {
+                                    Column(Modifier.padding(14.dp)) {
+                                        Text(item.body,color=teal,fontWeight=FontWeight.Bold)
+                                        Text(item.status,fontSize=13.sp)
+                                        if (item.busy && item.percent>=0)
+                                            LinearProgressIndicator(progress={item.percent/100f},modifier=full)
+                                        Text(if(item.offer) "选择接收文件 ›" else "查看详情 ›",color=teal)
+                                    }
+                                }
+                            } else Message(item, copy, { m.respond(item.id, null) }) {
                                 if (m.saving == null) {
                                     m.saving = item.id
                                     save.launch(item.body)
@@ -308,5 +328,74 @@ private fun MessageBody(body: String) {
             },
             confirmButton = { TextButton({ expanded = false }) { Text("关闭") } }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BatchPanel(m:ChatModel) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { m.tree(it) }
+    val active = m.items.filter { it.batch!=null && (it.busy || it.offer) }
+    if (active.isNotEmpty()) {
+        TextButton({m.panel=active.first().batch},modifier=full) {
+            Text("任务 " + active.size + " · " + active.first().status, maxLines=2,overflow=TextOverflow.Ellipsis)
+        }
+    }
+    val id=m.panel ?: return
+    val v=m.batches[id] ?: return
+    val rows=v.getJSONArray("rows")
+    val offer=v.getBoolean("offer")
+    val selected=remember(id) { List(rows.length()) { true }.toMutableStateList() }
+    var confirm by remember(id) { mutableStateOf(false) }
+    fun cancel(index:Int?) {
+        m.batch("Cancel",org.json.JSONArray().put(id).put(index ?: org.json.JSONObject.NULL))
+    }
+    if (confirm) AlertDialog(onDismissRequest={confirm=false},title={Text("取消全部未完成任务？")},
+        text={Text("已保存的文件将保留。")},
+        confirmButton={TextButton({cancel(null);confirm=false}){Text("取消全部")}},
+        dismissButton={TextButton({confirm=false}){Text("继续传输")}})
+    ModalBottomSheet(onDismissRequest={m.panel=null}) {
+        Column(full.padding(horizontal=18.dp)) {
+            Text("传输任务",fontSize=20.sp,fontWeight=FontWeight.Bold)
+            androidx.compose.foundation.lazy.LazyRow {
+                items(m.items.filter { it.batch!=null }) { item ->
+                    FilterChip(item.batch==id,{m.panel=item.batch},{Text(item.body+" · "+m.batches[checkNotNull(item.batch)]?.getJSONArray("rows")?.getJSONObject(0)?.getString("name")?.take(8))})
+                    Spacer(Modifier.width(8.dp))
+                }
+            }
+            Text(v.getString("summary"),fontSize=14.sp)
+            if (offer) Row(verticalAlignment=Alignment.CenterVertically) {
+                Checkbox(selected.all { it },{ checked -> selected.indices.forEach { selected[it]=checked } })
+                Text("全选")
+                Spacer(Modifier.weight(1f))
+                TextButton({cancel(null)}) {Text("拒绝")}
+                Button({
+                    m.pendingTree=id to selected.indices.filter { selected[it] }
+                    picker.launch(null)
+                },enabled=selected.any { it } && m.pendingTree==null) { Text("接收 " + selected.count { it } + " 项") }
+            } else if (v.getBoolean("busy")) {
+                TextButton({confirm=true}) {Text("取消全部")}
+            } else if (v.getBoolean("retry")) {
+                Button({m.batch("Retry",id)}) {Text("重试失败项")}
+            }
+            LazyColumn(full.heightIn(max=430.dp)) {
+                items(rows.length()) { i ->
+                    val row=rows.getJSONObject(i)
+                    val size=row.optLong("size",-1)
+                    val done=row.getLong("done")
+                    Row(verticalAlignment=Alignment.CenterVertically,modifier=full.padding(vertical=8.dp)) {
+                        if (offer) Checkbox(selected[i],{selected[i]=it})
+                        Column(Modifier.weight(1f)) {
+                            Text(row.getString("name"),maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(row.getString("state")+" · "+if(size<0) "大小未知" else
+                                android.text.format.Formatter.formatShortFileSize(LocalContext.current,done)+" / "+
+                                android.text.format.Formatter.formatShortFileSize(LocalContext.current,size),fontSize=13.sp,color=muted)
+                            if (size>0 && row.getBoolean("cancel")) LinearProgressIndicator(progress={done.toFloat()/size},modifier=full)
+                        }
+                        if (row.getBoolean("cancel")) TextButton({cancel(i)}) {Text("取消")}
+                    }
+                }
+            }
+        }
     }
 }

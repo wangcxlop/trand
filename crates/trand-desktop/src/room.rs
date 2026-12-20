@@ -3,16 +3,20 @@ use std::{path::PathBuf, sync::Arc};
 use tokio::{sync::mpsc, task::JoinSet};
 use trand_core::chat::{Conversation, Incoming, Offer};
 
+use std::collections::BTreeMap;
+use trand_core::batch::{self, Command, Queue, Source, View};
 enum Event {
     Invitation(String),
     Connected(Arc<Conversation>),
     Received(Incoming),
-    Selected(Option<PathBuf>),
+    Selected(Vec<PathBuf>),
+    Folder(u64, Vec<usize>, Option<PathBuf>),
     Finished(usize, &'static str),
     End(&'static str),
 }
 
 pub struct Row {
+    pub batch: Option<u64>,
     pub mine: bool,
     pub text: String,
     pub file: bool,
@@ -39,7 +43,16 @@ fn track(progress: Arc<AtomicU8>) -> impl FnMut(u64, u64) {
     }
 }
 
+pub struct BatchCard {
+    pub view: View,
+    pub selected: Vec<bool>,
+}
 pub struct Room {
+    pub queue: Option<Queue>,
+    pub cards: BTreeMap<u64, BatchCard>,
+    pub panel: Option<u64>,
+    pub confirm: Option<u64>,
+    pub warning: String,
     pub invitation: String,
     pub draft: String,
     pub rows: Vec<Row>,
@@ -108,6 +121,11 @@ impl Room {
                 .await;
         });
         Self {
+            queue: None,
+            cards: BTreeMap::new(),
+            panel: None,
+            confirm: None,
+            warning: String::new(),
             invitation: String::new(),
             draft: String::new(),
             rows: vec![],
@@ -140,6 +158,7 @@ impl Room {
         }
         self.serial += 1;
         self.rows.push(Row {
+            batch: None,
             mine,
             text,
             file,
@@ -171,6 +190,7 @@ impl Room {
                 Event::Invitation(t) => self.invitation = t,
                 Event::Connected(c) => {
                     self.invitation = String::new();
+                    self.queue = Some(Queue::start(&c, None));
                     self.connected = Some(c);
                 }
                 Event::Received(Incoming::Text(t)) => {
@@ -199,8 +219,23 @@ impl Room {
                 }
                 Event::Selected(path) => {
                     self.picking = false;
-                    if let Some(p) = path {
-                        self.send_file(p);
+                    if path.len() == 1 {
+                        self.send_file(path.into_iter().next().unwrap())
+                    } else if !path.is_empty() {
+                        match path
+                            .into_iter()
+                            .map(Source::local)
+                            .collect::<anyhow::Result<Vec<_>>>()
+                        {
+                            Ok(files) => self.batch_command(Command::Send(files)),
+                            Err(_) => self.warning = "文件无法读取，请重新选择".into(),
+                        }
+                    }
+                }
+                Event::Folder(id, indices, path) => {
+                    self.picking = false;
+                    if let Some(dir) = path {
+                        self.batch_command(Command::Accept(id, indices, dir))
                     }
                 }
                 Event::Finished(id, status) => {
@@ -214,9 +249,58 @@ impl Room {
                 }
             }
         }
+
+        while let Some(e) = self.queue.as_mut().and_then(|q| q.events.try_recv().ok()) {
+            match e {
+                batch::Event::Notice(s) => self.warning = s,
+                batch::Event::View(v) => {
+                    let id = v.id;
+                    if let Some(card) = self.cards.get_mut(&id) {
+                        card.view = v;
+                    } else {
+                        self.add(v.mine, format!("{} 个文件", v.rows.len()), true, "", None);
+                        self.rows.last_mut().unwrap().batch = Some(id);
+                        self.cards.insert(
+                            id,
+                            BatchCard {
+                                selected: vec![true; v.rows.len()],
+                                view: v,
+                            },
+                        );
+                    }
+                    if let Some(r) = self.rows.iter_mut().find(|r| r.batch == Some(id)) {
+                        let v = &self.cards[&id].view;
+                        r.busy = v.busy || v.offer;
+                    }
+                }
+                _ => (),
+            }
+        }
+        self.cards
+            .retain(|id, _| self.rows.iter().any(|r| r.batch == Some(*id)));
         None
     }
-
+    pub fn folder(&mut self, id: u64, indices: Vec<usize>) {
+        self.picking = true;
+        let tx = self.tx.clone();
+        self.tasks.spawn(async move {
+            let path = rfd::AsyncFileDialog::new()
+                .pick_folder()
+                .await
+                .map(|f| f.path().to_owned());
+            let _ = tx.send(Event::Folder(id, indices, path)).await;
+        });
+    }
+    pub fn batch_command(&mut self, cmd: Command) {
+        self.warning.clear();
+        if !self
+            .queue
+            .as_ref()
+            .is_some_and(|q| q.input.try_send(cmd).is_ok())
+        {
+            self.warning = "队列不可用，请重试".into()
+        }
+    }
     pub fn send(&mut self) {
         let Some(c) = self.connected.clone() else {
             return;
@@ -240,9 +324,12 @@ impl Room {
         let tx = self.tx.clone();
         self.tasks.spawn(async move {
             let path = rfd::AsyncFileDialog::new()
-                .pick_file()
+                .pick_files()
                 .await
-                .map(|f| f.path().to_owned());
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| f.path().to_owned())
+                .collect();
             let _ = tx.send(Event::Selected(path)).await;
         });
     }
