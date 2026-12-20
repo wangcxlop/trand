@@ -55,15 +55,28 @@ pub struct Room {
 
 impl Room {
     pub fn start(ticket: Option<String>) -> Self {
-        Self::start_on(ticket, None)
+        Self::open(ticket, None, None)
     }
+    #[cfg(test)]
     pub fn start_on(ticket: Option<String>, ip: Option<std::net::IpAddr>) -> Self {
+        Self::open(ticket, ip, None)
+    }
+    pub fn paired(peer: Conversation) -> Self {
+        Self::open(None, None, Some(peer))
+    }
+    fn open(
+        ticket: Option<String>,
+        ip: Option<std::net::IpAddr>,
+        peer: Option<Conversation>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel(24);
         let mut tasks = JoinSet::new();
-        let hosting = ticket.is_none();
+        let hosting = ticket.is_none() && peer.is_none();
         let events = tx.clone();
         tasks.spawn(async move {
-            let result = if let Some(ticket) = ticket {
+            let result = if let Some(peer) = peer {
+                Ok(peer)
+            } else if let Some(ticket) = ticket {
                 Conversation::join(&ticket, ip).await
             } else {
                 Conversation::host(ip, |t| {

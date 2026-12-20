@@ -24,6 +24,7 @@ internal object Bridge {
 }
 
 internal enum class Phase { HOME, WAIT, CHAT }
+internal data class Device(val id:String, val name:String, val platform:String)
 internal data class Item(
     val id: Long, val body: String, val status: String = "",
     val file: Boolean = false, val offer: Boolean = false, val busy: Boolean = false
@@ -47,6 +48,80 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
     var saving: Long? by mutableStateOf(null)
     var picking by mutableStateOf(false)
     val items = mutableStateListOf<Item>()
+    var devices by mutableStateOf(emptyList<Device>())
+    var nickname by mutableStateOf("")
+    var trusted by mutableStateOf(emptyList<String>())
+    var verify by mutableStateOf("")
+    var peer by mutableStateOf("")
+    var waiting by mutableStateOf("")
+    private var visible = false
+    private val multicast = app.getSystemService(android.net.wifi.WifiManager::class.java)
+        ?.createMulticastLock("Trand nearby")?.apply { setReferenceCounted(false) }
+
+    fun visible(value:Boolean) {
+        visible = value
+        if (phase != Phase.HOME) return
+        if (value) discover() else stopDiscovery()
+    }
+
+    private fun stopDiscovery() {
+        session?.cancel()
+        session = null
+        command("end")
+        devices = emptyList()
+        if (multicast?.isHeld == true) multicast.release()
+    }
+
+    private fun discover() {
+        if (session != null) return
+        runCatching { multicast?.acquire() }
+        command("near")
+        poll()
+    }
+
+    fun pair(action:String, value:Any? = null) {
+        if (phase == Phase.HOME) discover()
+        if (action == "scan" && !(value as? String).orEmpty().startsWith("trand-pair1-")) {
+            notice = "请扫描 Trand 配对二维码"
+            return
+        }
+        val data = JSONObject().put("op","pair").put("action",action).put("value",value)
+        if (Bridge.command(data.toString()) == 0) { notice = "操作失败，请重试"; return }
+        notice = ""
+        if (action in listOf("scan","show","dial","confirm")) {
+            phase = Phase.WAIT
+            ticket = ""
+            verify = ""
+            waiting = "正在连接…"
+        }
+    }
+
+    private fun state(event:JSONObject) {
+        when (event.getString("kind")) {
+            "devices" -> {
+                val peers = event.getJSONArray("peers")
+                devices = List(peers.length()) { i ->
+                    val d = peers.getJSONObject(i)
+                    Device(d.getString("id"),d.getString("name"),d.getString("platform"))
+                }
+            }
+            "profile" -> {
+                nickname = event.getString("name")
+                val list = event.getJSONArray("trusted")
+                trusted = List(list.length()) { list.getString(it) }
+            }
+            "qr" -> invitation = event.getString("ticket")
+            "connecting" -> waiting = if(event.getBoolean("reverse")) "正在尝试反向连接…" else "正在连接…"
+            "verify" -> {
+                invitation = ""
+                phase = Phase.WAIT
+                peer = event.getString("name")
+                verify = event.getString("code")
+            }
+            "waiting" -> waiting = "等待对方确认…"
+            "warning" -> notice = event.getString("message")
+        }
+    }
 
     init {
         check(Bridge.initialize(app) == 1)
@@ -65,31 +140,47 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
 
     private fun command(op: String, id: Long = 0, data: String = ""): Boolean {
         val obj = JSONObject().put("op", op).put("id", id).put("data", data)
-        if (op == "start") obj.put("ip", wifiAddress())
+        if (op == "start" || op == "near") obj.put("ip", wifiAddress())
         return Bridge.command(obj.toString()) == 1
     }
 
     fun start(host: Boolean) {
         if (phase != Phase.HOME || (!host && ticket.isBlank())) return
+        if (!host && ticket.trim().startsWith("trand-pair1-")) {
+            pair("scan",ticket.trim())
+            return
+        }
+        stopDiscovery()
         notice = ""
         phase = Phase.WAIT
         command("start", data = if (host) "" else ticket.trim())
         ticket = ""
+        poll()
+    }
+
+    private fun poll() {
         session = viewModelScope.launch {
             while (isActive) {
                 for (n in 1..24) {
                     val a = JSONArray(Bridge.poll() ?: break)
                     val id = a.optLong(1)
                     when (a.getString(0)) {
+                        "near" -> state(a.getJSONObject(1))
                         "invite" -> invitation = a.getString(1)
-                        "connected" -> { invitation = ""; phase = Phase.CHAT }
+                        "connected" -> {
+                            invitation = ""; verify = ""; phase = Phase.CHAT
+                            if (multicast?.isHeld == true) multicast.release()
+                        }
                         "text" -> append(Item(id, a.getString(2)))
                         "offer" -> append(Item(id, a.getString(2), a.getLong(3).toString() + " 字节", file = true, offer = true))
                         "progress" -> update(id) { it.copy(status = "传输中 " + a.getInt(2) + "%") }
                         "status" -> finish(id, a.getString(2))
                         "save" -> save(id)
                         "end" -> {
-                            end(if (phase == Phase.CHAT) "连接已结束，消息已清空" else "连接失败或邀请过期，请检查局域网和邀请")
+                            if (phase == Phase.HOME) {
+                                stopDiscovery()
+                                notice = "附近发现不可用，请检查网络并重试"
+                            } else end(if (phase == Phase.CHAT) "连接已结束，消息已清空" else "连接失败或邀请过期，请交换出码方或检查网络隔离")
                             return@launch
                         }
                     }
@@ -220,9 +311,10 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun end(reason: String = "会话已清空") {
-        session?.cancel()
-        session = null
-        if (phase != Phase.HOME) command("end")
+        stopDiscovery()
+        verify = ""
+        peer = ""
+        waiting = ""
         phase = Phase.HOME
         items.clear()
         outputs.clear()
@@ -235,7 +327,8 @@ internal class ChatModel(app: Application) : AndroidViewModel(app) {
         picking = false
         sharedFile = null
         notice = reason
+        if (visible) discover()
     }
 
-    override fun onCleared() = end()
+    override fun onCleared() { visible = false; end() }
 }

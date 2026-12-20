@@ -17,6 +17,51 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 use trand_core::chat::{Conversation, Incoming};
+use trand_core::nearby;
+
+#[cfg(target_os = "android")]
+static APP: std::sync::OnceLock<(jni::JavaVM, jni::objects::GlobalRef)> =
+    std::sync::OnceLock::new();
+
+struct Vault;
+#[cfg(target_os = "android")]
+impl nearby::Vault for Vault {
+    fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        let (vm, app) = APP.get().ok_or_else(|| anyhow::anyhow!("no application"))?;
+        let mut env = vm.attach_current_thread()?;
+        let bytes = env
+            .call_method(app.as_obj(), "loadVault", "()[B", &[])?
+            .l()?;
+        anyhow::ensure!(!bytes.is_null(), "keystore unavailable");
+        let data = env.convert_byte_array(jni::objects::JByteArray::from(bytes))?;
+        Ok((!data.is_empty()).then_some(data))
+    }
+    fn save(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        let (vm, app) = APP.get().ok_or_else(|| anyhow::anyhow!("no application"))?;
+        let mut env = vm.attach_current_thread()?;
+        let data = env.byte_array_from_slice(bytes)?;
+        anyhow::ensure!(
+            env.call_method(
+                app.as_obj(),
+                "saveVault",
+                "([B)Z",
+                &[jni::objects::JValue::Object(&data)]
+            )?
+            .z()?,
+            "keystore write failed"
+        );
+        Ok(())
+    }
+}
+#[cfg(not(target_os = "android"))]
+impl nearby::Vault for Vault {
+    fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn save(&self, _: &[u8]) -> anyhow::Result<()> {
+        anyhow::bail!("Android required")
+    }
+}
 
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().expect("runtime"));
 static ACTIVE: Mutex<Option<Session>> = Mutex::new(None);
@@ -28,7 +73,6 @@ pub extern "system" fn Java_dev_trand_app_Bridge_initialize(
     _obj: JObject,
     app: JObject,
 ) -> jint {
-    static APP: std::sync::OnceLock<jni::objects::GlobalRef> = std::sync::OnceLock::new();
     let (Ok(vm), Ok(app)) = (env.get_java_vm(), env.new_global_ref(app)) else {
         return 0;
     };
@@ -41,7 +85,7 @@ pub extern "system" fn Java_dev_trand_app_Bridge_initialize(
                 app.as_obj().as_raw().cast(),
             );
         }
-        app
+        (vm, app)
     });
     1
 }
@@ -73,7 +117,7 @@ pub extern "system" fn Java_dev_trand_app_Bridge_command(
     };
     match msg["op"].as_str() {
         Some("end") => *active = None,
-        Some("start") => {
+        Some("start" | "near") => {
             let (input, rx) = mpsc::channel(32);
             let (tx, events) = mpsc::channel(64);
             let task = RUNTIME.spawn(async move {
@@ -126,7 +170,23 @@ async fn session(
 ) -> anyhow::Result<()> {
     let ip = start["ip"].as_str().and_then(|s| s.parse().ok());
     let ticket = start["data"].as_str().unwrap_or_default();
-    let c = if ticket.is_empty() {
+    let c = if start["op"] == "near" {
+        let (send, actions) = mpsc::channel(16);
+        let lobby = nearby::run(ip, Arc::new(Vault), actions, |event| {
+            let _ = tx.try_send(json!(["near", event]));
+        });
+        tokio::pin!(lobby);
+        loop {
+            tokio::select! {
+                result=&mut lobby=>break result?,
+                Some(value)=rx.recv()=>{
+                    if let Ok(action)=serde_json::from_value(value){
+                        send.try_send(action).map_err(|_|anyhow::anyhow!("queue full"))?;
+                    }
+                }
+            }
+        }
+    } else if ticket.is_empty() {
         Conversation::host(ip, |t| {
             tx.try_send(json!(["invite", t]))?;
             Ok(())

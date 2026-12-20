@@ -6,15 +6,19 @@ Android、Windows 和 macOS 支持局域网一对一临时会话。原有 CLI �
 
 ## 临时会话
 
-桌面端运行 `cargo run --release --locked -p trand-desktop`。Windows 可直接打开构建后的 `target/release/trand-desktop.exe`。macOS 可运行 `sh scripts/build-macos-app.sh` 生成供本机使用的 `target/release/Trand.app`。Android 端打开 Trand，建议由手机创建会话，Windows 主动加入。
+桌面端运行 `cargo run --release --locked -p trand-desktop`。Windows 可直接打开构建后的 `target/release/trand-desktop.exe`。macOS 可运行 `sh scripts/build-macos-app.sh` 生成供本机使用的 `target/release/Trand.app`。三端打开 Trand 的「附近设备」页面后，会向局域网公布昵称和平台。请使用适合公开的昵称。
 
-1. 在一台设备上点击「创建会话」，复制邀请并通过可信渠道私发给另一台设备。邀请包含局域网地址和连接凭证，五分钟内首次成功加入后失效。请勿发到群里。
-2. 对方粘贴邀请并点击「加入会话」。Windows 公用网络限制入站时，建议让 Mac 创建，Windows 加入。连接成功后任一方均可发送。校园网隔离设备时可尝试同一手机热点。
+1. 选择附近的设备，点击「连接」。如果列表为空，在一端选择「我的二维码」，用另一端的 Trand 扫码。没有摄像头时可以复制配对码，通过可信渠道私发给对方并粘贴。配对码包含地址和凭证，五分钟内有效，仅供本次连接。
+2. 首次配对时核对两台设备上的四位数字，一致才在两端同意。双方都勾选「记住此设备」后，下次点选即可接通。在「可信设备」里忘记对方可恢复人工确认。接通后收文件仍需确认。
 3. 输入文字，Enter 换行，Ctrl+Enter 或 macOS 的 ⌘+Enter 发送。单条非空文字最多 64 KiB（按 UTF-8 字节计）。「已送达」表示对端程序已解码并回执。点击消息旁的「复制」可复制原文。
 4. 点击「选择文件」发出请求。对方选择「另存为」并指定新文件名后才传输，取消保存视为拒收。请求五分钟后过期。等待接收和传输期间均可继续聊天。
 5. 点击「结束会话」或关闭窗口。应用仅在内存中展示最近 200 条记录，未处理的文件请求优先保留。结束时清空本端消息、草稿和请求，对端检测到断开后同样清空。已保存的文件、系统剪贴板和他人自行保留的副本不受影响。
 
-每个窗口一次连接一台设备，换人或换设备时重新邀请。暂不提供群聊、离线投递、账号同步或聊天历史。会话邀请 `trand-chat1-` 与 CLI 两类文件票据互不通用。桌面端新增 eframe/egui 绘制窗口和处理剪贴板，rfd 调用系统文件对话框，Tokio 的 sync 功能用于有界事件队列。
+每个窗口一次连接一台设备。暂不提供群聊、离线投递、账号同步或聊天历史。配对码 `trand-pair1-`、原版会话邀请 `trand-chat1-` 与 CLI 两类文件票据用途不同。原版邀请仍可手动使用，持有者可直接加入，请仅私发给信任的人。
+
+局域网可能限制广播和组播。已记住的设备会尝试向上次验证过的局域网地址定向查询，地址变化后可能需要重新扫码。直连超时时自动尝试反向连接。如果校园网阻止设备间通信，请将双方接入同一可互通的热点。
+
+发现使用 socket2 和 Tokio UDP，serde_json 序列化昵称、可信凭证和上次地址。Windows 用 windows-sys 调用 DPAPI，macOS 用 security-framework 访问钥匙串，Android 用 Keystore 保护凭证。桌面端使用 eframe/egui、rfd、anyhow 和 tempfile 处理界面、文件选择、错误和临时文件。qrcode 生成二维码，nokhwa 采集相机画面，image 和 rqrr 处理图像和解码。Android 使用 JourneyApps ZXing 生成和扫描二维码。
 
 ## Android 调试版
 

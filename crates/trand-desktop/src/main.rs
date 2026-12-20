@@ -1,5 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod home;
+mod qr;
 mod room;
+mod vault;
 
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui, vec2};
 use room::Room;
@@ -26,6 +29,7 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             configure(&cc.egui_ctx);
             Ok(Box::new(App {
+                home: None,
                 room: None,
                 runtime: Runtime::new()?,
                 ticket: String::new(),
@@ -113,6 +117,7 @@ fn header(ui: &mut Ui, status: &str, active: bool) -> bool {
 }
 
 struct App {
+    home: Option<home::Home>,
     room: Option<Room>,
     runtime: Runtime,
     ticket: String,
@@ -121,78 +126,6 @@ struct App {
 }
 
 impl App {
-    fn welcome(&mut self, ui: &mut Ui) {
-        ui.add_space((ui.available_height() - 405.).max(0.) * 0.36);
-        ui.vertical_centered(|ui| {
-            ui.label(Text::new("临时会话").size(32.).strong());
-            hint(ui, "在同一局域网内，与另一台设备互发文字和文件。");
-        });
-        ui.add_space(16.);
-        let width = ui.available_width();
-        ui.columns(2, |cols| {
-            for (i, col) in cols.iter_mut().enumerate() {
-                card(Color::WHITE, 18).show(col, |ui| {
-                    ui.vertical(|ui| {
-                        let w = width / 2. - 41.;
-                        ui.set_width(w);
-                        ui.label(
-                            Text::new(if i == 0 {
-                                "发起邀请"
-                            } else {
-                                "接受邀请"
-                            })
-                            .size(21.)
-                            .strong(),
-                        );
-                        ui.add_space(4.);
-                        ui.allocate_ui(vec2(w, 57.), |ui| {
-                            if i == 0 {
-                                hint(ui, "生成 5 分钟内有效的一次性邀请，仅私发给要连接的人。");
-                            } else {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.ticket)
-                                        .hint_text("粘贴对方的邀请")
-                                        .char_limit(1025)
-                                        .desired_width(f32::INFINITY)
-                                        .margin(9.),
-                                );
-                            }
-                        });
-                        let label = if i == 0 {
-                            "创建会话"
-                        } else {
-                            "加入会话"
-                        };
-                        if ui
-                            .add_enabled(
-                                i == 0 || !self.ticket.trim().is_empty(),
-                                action(label).min_size(vec2(w, 40.)),
-                            )
-                            .clicked()
-                        {
-                            self.room =
-                                Some(Room::start((i == 1).then(|| self.ticket.trim().to_owned())));
-                        }
-                    });
-                });
-            }
-        });
-        ui.add_space(10.);
-        ui.vertical_centered(|ui| {
-            if !self.notice.is_empty() {
-                ui.label(Text::new(self.notice).color(TEAL));
-            }
-            hint(ui, "结束后双方清空会话，已保存的文件和剪贴板内容保留。");
-            hint(ui, "Windows 公用网络下，建议由 Mac 创建会话。");
-        });
-        if self.room.is_some() {
-            ui.ctx().request_repaint();
-            self.ticket = String::new();
-            self.notice = "";
-            ui.ctx().data_mut(|d| d.clear());
-        }
-    }
-
     fn clear(&mut self, ctx: &egui::Context, reason: &'static str) {
         if let Some(room) = self.room.take() {
             room.end();
@@ -428,6 +361,7 @@ mod tests {
         let ip = Some(Ipv4Addr::LOCALHOST.into());
         let ctx = egui::Context::default();
         let mut app = App {
+            home: None,
             room: None,
             runtime: Runtime::new().unwrap(),
             ticket: String::new(),

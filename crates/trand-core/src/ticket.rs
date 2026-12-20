@@ -14,6 +14,7 @@ pub(crate) enum Protocol {
     Pull,
     Push,
     Chat,
+    Pair,
 }
 
 impl Protocol {
@@ -22,6 +23,7 @@ impl Protocol {
             Self::Pull => "trand1-",
             Self::Push => "trand2-",
             Self::Chat => "trand-chat1-",
+            Self::Pair => "trand-pair1-",
         }
     }
 
@@ -30,6 +32,7 @@ impl Protocol {
             Self::Pull => b"trand/file/1",
             Self::Push => b"trand/push/1",
             Self::Chat => b"trand/chat/1",
+            Self::Pair => b"trand/pair/1",
         }
     }
 }

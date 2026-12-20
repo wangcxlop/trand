@@ -271,3 +271,37 @@ Sendme 的 Windows → Mac 共 12 次，Mac 接收进程均在约 30 秒后报�
 
 - Android 接入后，在真机上测试 Android ↔ Windows 和 Android ↔ macOS。每对设备双向传输两种大小的文件，覆盖系统文件选择和收件保存，核对哈希。
 - 中继接入后，用两个独立网络测试跨网直连，再在可控环境中让直连不可达以验证中继回退。记录实际路径、连接耗时和吞吐，核对最终文件哈希。
+
+## 2026-12-20 附近发现与配对回归
+
+在校园 WLAN 上用 Windows 和 Mac mini 运行 release 版 `chat_probe pair-host|pair-join IP input output`，通过标准输入交接一次性配对码。测试进程自动同意并在内存中记住设备，结束第一轮后重新创建端点，加入方从设备列表发起连接。各次会话均为 QUIC Direct，未使用中继，也未添加防火墙规则。
+
+- 首次发现单独运行 `observe IP` 约 12 秒。两台机器均显示 0 台，局域网组播和广播在这次环境中未实现首次发现。Windows 两个回环进程在第二次刷新后均显示 1 台。不能据此确定校园网的具体过滤位置。
+- 两端互换出码方，各完成三轮双向文字和双向 4 KiB，双方均在约 2.02 秒重新发现，约 2.06 秒完成免确认重连。该时间从重新打开附近页面起算，包含测试进程自动点选。定向查询依赖先前验证过的地址仍可达。
+- 在交给 Windows 的配对码中将 Mac 首选端口改为不可用端口。日志记录 reverse=true，反向发起直连成功。Mac → Windows 4 KiB 发送耗时 19.56 ms，Windows → Mac 20.97 ms。两端与源文件的 b3sum 均为 `ca8af71500616f5d7f2626e89215f9c8799d12e97c81881ea956f329b03acf66`。该场景模拟端口故障。
+- 同一会话双向传输 1 GiB 随机文件，按发送端调用计时。Mac → Windows 36.42 秒，28.12 MiB/s。Windows → Mac 41.27 秒，24.81 MiB/s。Windows 峰值工作集 21.61 MiB，Mac 最大 RSS 17.38 MiB。独立 b3sum 对源文件和两份接收文件均得到 `74a9d3400fc3d00bda2494cff1041995f544cfca9068a678a36ae88b499ee8f4`。传完后约 2.09 秒完成可信重连。
+- Windows 工作区 22 项通过，2 项忽略。覆盖新生成的配对码渲染与图像解码、伪造凭证拒绝、双方确认、信任及撤销。Windows、macOS 应用与 Android ARM64 调试包构建成功。Mac 编译提示依赖 block 0.1.6 未来版本兼容性警告。
+- 本轮 ADB 未检测到手机。待测项目包括真实相机互扫、权限弹窗、跨进程可信重连、Android ↔ Windows 和 Android ↔ macOS 双向传输。以上探针结果不覆盖相机、平台凭证持久化或手机端交互。
+
+## 2026-12-20 Android 新版配对与文件联测
+
+OPPO Find X9 保留应用数据覆盖安装调试版，Windows 和 Mac mini 分别运行 release 版 `chat_probe pair-join`。手机在 AndroidX Test 中调用实际 ChatModel、JNI 和 MediaStore，生成 768 × 768 的二维码并用 ZXing 解码。ADB 将解码结果通过标准输入交给桌面探针。会话数据走校园 Wi-Fi，未配置端口转发或调整防火墙。
+
+复测时使用没有已记住设备的测试配置。给上文的 instrumentation 命令加 `-e nearby true`，桌面输入为 4 KiB 全零文件；增加 `-e large true` 时两端改用 1 GiB 全零文件。测试自动确认配对并记住对方，传输结束后重建端点，桌面从附近列表发起重连，手机从系统保护的存储重新加载信任。第二次会话结束后撤销测试信任并清理手机创建的文档。测试状态包含一次性凭证，采集前过滤整行。
+
+每轮包含三组双向文字（含中文、表情、换行与 64 KiB 边界）、双向文件、会话清空和重连。桌面记录收发调用耗时，手机先发送。回传计时包含手机写入目标文档和确认保存，未计入最后独立读回比对。两端 BLAKE3 相同，手机逐块核对全部内容和 EOF，Windows 用 SHA-256、Mac 用 cmp 再比对本机输入输出。
+
+| 方向 | 4 KiB | 1 GiB | 1 GiB 平均速度 |
+| --- | ---: | ---: | ---: |
+| Android → Windows | 113 ms | 69.61 s | 14.71 MiB/s |
+| Windows → Android | 144 ms | 56.73 s | 18.05 MiB/s |
+| Android → Mac | 146 ms | 71.85 s | 14.25 MiB/s |
+| Mac → Android | 170 ms | 91.64 s | 11.17 MiB/s |
+
+四轮成功会话均为 Direct。Windows 两轮重连为 2.09 和 2.15 秒，Mac 两轮为 2.08 和 2.09 秒。4 KiB 的 BLAKE3 为 `b6fb73fc46938c981e2b0b4b1ef282adcfc89854d01bfe3972fdc4785b41b2c7`，1 GiB 为 `94b4ec39d8d42ebda685fbb5429e8ab0086e65245e750142c1eea36a26abc24d`。
+
+Mac 的 1 GiB 首轮另有一次失败。桌面报 data read timed out，手机测试进程的所有线程均停在 get_signal，切回前台后测试才返回超时。此前三个成功场景直接运行 ChatModel。随后将 nearby 测试改成使用前台 MainActivity 的 ViewModel，测试期间保持屏幕常亮，Mac 重试成功。未修改系统休眠或网络策略。无法据此保证后台大文件传输稳定。
+
+Windows 组手机 PSS 采样约 84–104 MiB，前台 Mac 组手机 PSS 采样约 654–663 MiB，其中 Native Heap 约 544–549 MiB。前台运行还显示了 64 KiB 长消息，需分开分析界面和传输内存。以上为 dumpsys meminfo 离散采样，不代表峰值。Mac 重试进程最大 RSS 20.03 MiB。
+
+另做真实摄像头联测。Windows 桌面版显示二维码，OPPO 手机通过 Trand「扫一扫」进入会话，用户确认文字已收到。此项覆盖 Android 扫 Windows 屏幕，未实测桌面相机或 Mac 屏幕扫码。已移除临时测试包，保留新版主应用。

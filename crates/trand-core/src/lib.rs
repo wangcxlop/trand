@@ -1,6 +1,7 @@
 //! Ticket-authenticated LAN file transfers and temporary conversations.
 pub mod chat;
 mod endpoint;
+pub mod nearby;
 #[cfg(test)]
 mod tests;
 mod ticket;

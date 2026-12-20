@@ -28,9 +28,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
+import com.google.zxing.BarcodeFormat
+import com.journeyapps.barcodescanner.BarcodeEncoder
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<ChatModel>()
+
+    override fun onStart() { super.onStart(); model.visible(true) }
+    override fun onStop() { model.visible(false); super.onStop() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,6 +66,10 @@ private val full = Modifier.fillMaxWidth()
 private fun Trand(m: ChatModel) {
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     val copy: (String) -> Unit = { clipboard?.setPrimaryClip(ClipData.newPlainText("Trand", it)) }
+    val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let { m.pair("scan", it) }
+            ?: run { m.notice = "未完成扫描，可点选设备或粘贴邀请" }
+    }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (m.picking) m.sendFile(it)
         m.picking = false
@@ -90,12 +104,33 @@ private fun Trand(m: ChatModel) {
                 Text("已接收分享文字，连接后可编辑并发送", color = teal)
             }
             when (m.phase) {
-                Phase.HOME -> Home(m)
-                Phase.WAIT -> Column(full.weight(1f), Arrangement.Center, Alignment.CenterHorizontally) {
-                    CircularProgressIndicator()
-                    Spacer(Modifier.height(24.dp))
-                    if (m.invitation.isEmpty()) Text("正在连接…") else {
+                Phase.HOME -> Home(m) {
+                    scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        .setOrientationLocked(false).setBeepEnabled(false).setPrompt("扫描 Trand 配对二维码"))
+                }
+                Phase.WAIT -> Column(full.weight(1f).verticalScroll(rememberScrollState()), Arrangement.Center, Alignment.CenterHorizontally) {
+                    if (m.verify.isNotEmpty()) {
+                        var rememberPeer by remember(m.verify) { mutableStateOf(false) }
+                        Text("与 " + m.peer + " 配对", fontSize = 22.sp)
+                        Text("核对两台设备上的数字，若不同请拒绝。", color = muted)
+                        Text(m.verify, fontSize = 48.sp, color = teal, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(rememberPeer, { rememberPeer = it })
+                            Text("记住此设备，双方同意后可免确认连接")
+                        }
+                        Button({ m.pair("confirm",rememberPeer) }) { Text("数字一致，同意连接") }
+                        TextButton({ m.end("已拒绝连接") }) { Text("拒绝") }
+                    } else if (m.invitation.isEmpty()) {
+                        CircularProgressIndicator()
+                        Text(m.waiting.ifEmpty { "正在连接…" })
+                    } else {
                         Text("等待另一台设备加入", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        if (m.invitation.startsWith("trand-pair1-")) {
+                            val bitmap = remember(m.invitation) {
+                                BarcodeEncoder().encodeBitmap(m.invitation, BarcodeFormat.QR_CODE, 768, 768).asImageBitmap()
+                            }
+                            Image(bitmap, "配对二维码", Modifier.size(260.dp), filterQuality = FilterQuality.None)
+                        }
                         Text("邀请有效期 5 分钟，仅私发给对方。", Modifier.padding(vertical = 12.dp), color = muted)
                         Button({ copy(m.invitation) }) { Text("复制邀请") }
                     }
@@ -137,16 +172,46 @@ private fun Trand(m: ChatModel) {
 }
 
 @Composable
-private fun Home(m: ChatModel) {
+private fun Home(m: ChatModel, scan: () -> Unit) {
     Column(full.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(20.dp))
-        Text("临时会话", color = ink, fontWeight = FontWeight.Bold, fontSize = 32.sp)
-        Text("和同一局域网内的另一台设备互发文字与文件。", color = muted)
+        Text("附近设备", color = ink, fontWeight = FontWeight.Bold, fontSize = 28.sp)
+        Text("打开时对局域网可见。选择设备开始临时会话。", color = muted)
+        Row(full, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button({ m.pair("show") }, Modifier.weight(1f)) { Text("我的二维码") }
+            FilledTonalButton(scan, Modifier.weight(1f)) { Text("扫一扫") }
+        }
+        if (m.devices.isEmpty()) Text("未发现设备时，可扫码或粘贴邀请。", color = muted)
+        m.devices.forEach { d ->
+            Surface(full,shape = RoundedCornerShape(18.dp)) {
+                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(d.name, fontWeight = FontWeight.Bold)
+                        Text(d.platform + " · " + d.id.take(6), color = muted)
+                    }
+                    Button({m.pair("dial",d.id)}) { Text("连接") }
+                }
+            }
+        }
+        var expanded by remember { mutableStateOf(false) }
+        TextButton({expanded = !expanded}) { Text("本机昵称和可信设备 · " + m.trusted.size) }
+        if (expanded) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(m.nickname, {if(it.length<=24) m.nickname=it},Modifier.weight(1f),
+                    label={Text("本机昵称")},singleLine=true)
+                TextButton({m.pair("rename",m.nickname.trim())},enabled=m.nickname.isNotBlank()){Text("保存")}
+            }
+            m.trusted.forEachIndexed { index, name ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f))
+                    TextButton({m.pair("forget",index)}) { Text("忘记") }
+                }
+            }
+        }
         Surface(full, shape = RoundedCornerShape(22.dp)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("发起邀请", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text("生成一次性邀请，连接自己的电脑或朋友的设备。", color = muted)
-                Button({ m.start(true) }, full) { Text("创建会话") }
+                Text("原版文字邀请", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("仅交给信任的人，持有邀请的人可直接加入。", color = muted)
+                OutlinedButton({ m.start(true) }, full) { Text("创建原版邀请") }
             }
         }
         Surface(full, shape = RoundedCornerShape(22.dp)) {

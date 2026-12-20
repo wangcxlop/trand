@@ -26,8 +26,8 @@ const DECLINE: u8 = 0;
 const OFFER_TTL: Duration = Duration::from_secs(300);
 
 pub struct Conversation {
-    endpoint: Endpoint,
-    conn: Connection,
+    pub(crate) endpoint: Endpoint,
+    pub(crate) conn: Connection,
 }
 
 pub enum Incoming {

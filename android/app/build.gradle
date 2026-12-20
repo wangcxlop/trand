@@ -49,6 +49,7 @@ def stageRust = tasks.register('stageRust', Copy) {
 tasks.named('preBuild').configure { dependsOn stageRust }
 
 dependencies {
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     implementation platform('androidx.compose:compose-bom:2025.04.01')

@@ -8,3 +8,15 @@ trand-core = { path = "../trand-core" }
 tokio = { workspace = true, features = ["sync"] }
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11"] }
 rfd = "0.15"
+anyhow.workspace = true
+qrcode = { version = "0.14", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
+rqrr = "0.10"
+nokhwa = { version = "0.10", default-features = false, features = ["input-msmf", "input-avfoundation","decoding"] }
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"

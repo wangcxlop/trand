@@ -15,6 +15,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Trand</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSCameraUsageDescription</key><string>扫描另一台设备上的 Trand 配对二维码。</string>
     <key>NSLocalNetworkUsageDescription</key><string>与同一局域网内受邀的设备互发文字和文件。</string>
 </dict>
 </plist>
