@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod files;
 mod home;
 mod qr;
 mod room;
@@ -20,7 +21,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([780., 660.])
-            .with_min_inner_size([570., 520.]),
+            .with_min_inner_size([570., 520.])
+            .with_drag_and_drop(true),
         ..Default::default()
     };
     eframe::run_native(
@@ -35,6 +37,7 @@ fn main() -> eframe::Result<()> {
                 ticket: String::new(),
                 notice: "",
                 copied: None,
+                files: files::Files::default(),
             }))
         }),
     )
@@ -123,6 +126,7 @@ struct App {
     ticket: String,
     notice: &'static str,
     copied: Option<Instant>,
+    files: files::Files,
 }
 
 impl App {
@@ -132,6 +136,7 @@ impl App {
         }
         self.ticket = String::new();
         self.copied = None;
+        self.files.clear();
         self.notice = reason;
         // Drop TextEdit undo buffers as well as the application transcript.
         ctx.data_mut(|d| d.clear());
@@ -146,6 +151,17 @@ impl eframe::App for App {
         if let Some(reason) = self.room.as_mut().and_then(Room::poll) {
             self.clear(ctx, reason);
         }
+        if let Some(accepted) = self.room.as_mut().and_then(|r| r.file_submission.take()) {
+            self.files.finish_submission(accepted);
+        }
+        self.files.poll();
+        let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+        if !dropped.is_empty() {
+            self.files.dropped(dropped);
+        }
+        egui::TopBottomPanel::bottom("files")
+            .frame(card(Color::WHITE, 12).corner_radius(0))
+            .show(ctx, |ui| self.files.show(ui, self.room.as_mut()));
         if self.room.is_some() {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
@@ -210,6 +226,27 @@ impl eframe::App for App {
             });
         if end {
             self.clear(ctx, "会话已结束，内容已清空。");
+        }
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("file_drop"),
+            ));
+            let rect = ctx.screen_rect().shrink(10.);
+            painter.rect_filled(rect, 14., Color::from_rgba_unmultiplied(212, 244, 235, 245));
+            painter.rect_stroke(
+                rect,
+                14.,
+                egui::Stroke::new(2_f32, TEAL),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "松开以加入待发送列表\n文件夹暂不支持",
+                egui::FontId::proportional(24.),
+                TEAL,
+            );
         }
     }
 
@@ -381,7 +418,7 @@ fn conversation(ui: &mut Ui, room: &mut Room) -> bool {
     let mut copied = false;
     let mut response = None;
     let width = ui.available_width();
-    let height = ui.available_height() - 195.;
+    let height = (ui.available_height() - 195.).max(48.);
     ui.allocate_ui(vec2(width, height), |ui| {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -484,15 +521,6 @@ fn conversation(ui: &mut Ui, room: &mut Room) -> bool {
             })
             .inner;
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    !room.picking && room.rows.iter().filter(|r| r.busy && r.file).count() < 8,
-                    egui::Button::new("选择文件"),
-                )
-                .clicked()
-            {
-                room.pick();
-            }
             let valid = room.draft.len() <= MAX_TEXT;
             if !valid {
                 ui.colored_label(Color::DARK_RED, "超过 64 KiB");
@@ -509,7 +537,8 @@ fn conversation(ui: &mut Ui, room: &mut Room) -> bool {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let enabled = valid && !room.draft.trim().is_empty() && !room.sending;
 
-                if ui.add_enabled(enabled, action("发送")).clicked() || (enabled && shortcut) {
+                if ui.add_enabled(enabled, action("发送文字")).clicked() || (enabled && shortcut)
+                {
                     room.send();
                     input.request_focus();
                 }
@@ -543,6 +572,7 @@ mod tests {
             ticket: String::new(),
             notice: "",
             copied: None,
+            files: files::Files::default(),
         };
         let handle = app.runtime.handle().clone();
         let _guard = handle.enter();
@@ -566,9 +596,14 @@ mod tests {
         assert_eq!(a.rows[0].status, "已送达");
         assert_eq!(b.rows[0].text, "你好\n第二行");
         a.draft = "未发送".to_owned();
+        let source = tempfile::NamedTempFile::new().unwrap();
+        app.files.add([source.path().to_owned()]);
+        assert!(!app.files.is_empty());
         app.room = Some(a);
         app.clear(&ctx, "已结束");
         assert!(app.room.is_none());
+        assert!(app.files.is_empty());
+        assert!(source.path().exists());
         wait_for(|| b.poll().is_some());
         b.end();
         let new_room = Room::start_on(None, ip);

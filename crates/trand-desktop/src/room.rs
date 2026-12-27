@@ -9,7 +9,6 @@ enum Event {
     Invitation(String),
     Connected(Arc<Conversation>),
     Received(Incoming),
-    Selected(Vec<PathBuf>),
     Folder(u64, Vec<usize>, Option<PathBuf>),
     Finished(usize, &'static str),
     End(&'static str),
@@ -60,6 +59,8 @@ pub struct Room {
     pub connected: Option<Arc<Conversation>>,
     pub hosting: bool,
     pub picking: bool,
+    pub file_submission: Option<bool>,
+    submitting_files: bool,
     serial: usize,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
@@ -133,6 +134,8 @@ impl Room {
             connected: None,
             hosting,
             picking: false,
+            file_submission: None,
+            submitting_files: false,
             serial: 0,
             tx,
             rx,
@@ -217,21 +220,6 @@ impl Room {
                         );
                     }
                 }
-                Event::Selected(path) => {
-                    self.picking = false;
-                    if path.len() == 1 {
-                        self.send_file(path.into_iter().next().unwrap())
-                    } else if !path.is_empty() {
-                        match path
-                            .into_iter()
-                            .map(Source::local)
-                            .collect::<anyhow::Result<Vec<_>>>()
-                        {
-                            Ok(files) => self.batch_command(Command::Send(files)),
-                            Err(_) => self.warning = "文件无法读取，请重新选择".into(),
-                        }
-                    }
-                }
                 Event::Folder(id, indices, path) => {
                     self.picking = false;
                     if let Some(dir) = path {
@@ -252,9 +240,19 @@ impl Room {
 
         while let Some(e) = self.queue.as_mut().and_then(|q| q.events.try_recv().ok()) {
             match e {
-                batch::Event::Notice(s) => self.warning = s,
+                batch::Event::Notice(s) => {
+                    self.warning = s;
+                    if self.submitting_files {
+                        self.submitting_files = false;
+                        self.file_submission = Some(false);
+                    }
+                }
                 batch::Event::View(v) => {
                     let id = v.id;
+                    if self.submitting_files && v.mine && !self.cards.contains_key(&id) {
+                        self.submitting_files = false;
+                        self.file_submission = Some(true);
+                    }
                     if let Some(card) = self.cards.get_mut(&id) {
                         card.view = v;
                     } else {
@@ -319,19 +317,48 @@ impl Room {
         });
     }
 
-    pub fn pick(&mut self) {
-        self.picking = true;
-        let tx = self.tx.clone();
-        self.tasks.spawn(async move {
-            let path = rfd::AsyncFileDialog::new()
-                .pick_files()
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|f| f.path().to_owned())
-                .collect();
-            let _ = tx.send(Event::Selected(path)).await;
-        });
+    pub fn can_send_files(&self) -> bool {
+        self.connected.is_some()
+            && !self.picking
+            && !self.submitting_files
+            && self.rows.iter().filter(|r| r.busy && r.file).count() < 8
+    }
+
+    // True means a single-file request was started. A batch is retained in the
+    // local draft until the queue emits its new outgoing view or a refusal.
+    pub fn send_files(&mut self, paths: &[PathBuf]) -> anyhow::Result<bool> {
+        anyhow::ensure!(
+            self.can_send_files(),
+            "请等待当前任务完成或重新连接后再发送。"
+        );
+        anyhow::ensure!(!paths.is_empty(), "请先添加文件。");
+        let sources = paths
+            .iter()
+            .map(|path| {
+                std::fs::File::open(path).map_err(|_| {
+                    anyhow::anyhow!("{}：文件无法读取，请移除后重试。", path.display())
+                })?;
+                Source::local(path.clone())
+                    .map_err(|_| anyhow::anyhow!("{}：文件不可用，请移除后重试。", path.display()))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        if paths.len() == 1 {
+            self.send_file(paths[0].clone());
+            Ok(true)
+        } else {
+            let queue = self
+                .queue
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("队列不可用，请稍后重试。"))?;
+            queue
+                .input
+                .try_send(Command::Send(sources))
+                .map_err(|_| anyhow::anyhow!("队列繁忙，请稍后重试。"))?;
+            self.file_submission = None;
+            self.submitting_files = true;
+            self.warning.clear();
+            Ok(false)
+        }
     }
 
     fn send_file(&mut self, path: PathBuf) {
